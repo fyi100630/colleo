@@ -12,7 +12,11 @@ import computer
 import preview
 import screens
 import voices
-from gi.repository import Gdk, Gio, GLib, Gtk
+
+try:
+    from gi.repository import Gdk, Gio, GLib, Gtk
+except ImportError:
+    pass  # Windows: its own app overrides what touches GTK (clients/windows/app/team_shell.py)
 
 VIEWS = {
     "dashboard": ("Your team", (1240, 780), (980, 600)),

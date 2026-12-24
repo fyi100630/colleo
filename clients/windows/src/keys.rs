@@ -438,6 +438,23 @@ pub fn drive(
     Ok(())
 }
 
+/// `events` with a pause between the pointer's arrival and a button, and after
+/// a click at the end.
+pub fn settled(events: &[PlannedEvent], arrive: u64, clicked: u64) -> Vec<PlannedEvent> {
+    use PlannedEvent::{MouseDown, MouseMove, MouseUp, Sleep};
+    let mut out: Vec<PlannedEvent> = Vec::with_capacity(events.len() + 2);
+    for e in events {
+        if matches!((out.last(), e), (Some(MouseMove { .. }), MouseDown { .. })) {
+            out.push(Sleep { ms: arrive });
+        }
+        out.push(e.clone());
+    }
+    if matches!(events, [.., MouseDown { .. }, MouseUp { .. }]) {
+        out.push(Sleep { ms: clicked });
+    }
+    out
+}
+
 /// The keyboard layout the keys still held went down with. They go up with
 /// it too: by then another window, with another layout, may be in front,
 /// where a punctuation key (`hold ;`) maps to another key or to none, so the
@@ -636,6 +653,22 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_sees_the_pointer_arrive_before_the_button() {
+        use PlannedEvent::*;
+        use colleo_client_core::lines::Button::Left;
+        let click = [
+            MouseMove { x: 1.0, y: 2.0 },
+            MouseDown { button: Left },
+            MouseUp { button: Left },
+        ];
+        let s = settled(&click, 45, 25);
+        assert_eq!(s.len(), 5);
+        assert!(matches!(s[1], Sleep { ms: 45 }) && matches!(s[4], Sleep { ms: 25 }));
+        let key = [KeyDown { key: "a".into() }, KeyUp { key: "a".into() }];
+        assert_eq!(settled(&key, 45, 25), key, "keys go out as they are");
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

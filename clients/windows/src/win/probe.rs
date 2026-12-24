@@ -7,15 +7,16 @@ use std::ffi::c_void;
 use colleo_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, HSTRING, PWSTR};
 
 use crate::winlist::{self, RawWindow};
 
@@ -201,6 +202,84 @@ fn raw_window(h: HWND) -> RawWindow {
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// The process of Colleo's interface, which started this one; 0 without one.
+pub fn interface() -> u32 {
+    static PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PID.get_or_init(|| {
+        std::env::var("COLLEO_SHELL_PID")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The window in front and the app it belongs to.
+pub fn front() -> Option<(u32, HWND)> {
+    // SAFETY: a plain read.
+    let h = unsafe { GetForegroundWindow() };
+    if h.0.is_null() {
+        return None;
+    }
+    let (pid, _) = owner_of(h);
+    (pid != 0).then_some((pid, h))
+}
+
+/// What a program calls itself: the description in its file, "" without one.
+pub fn described(image: &str) -> String {
+    let path = HSTRING::from(image);
+    // SAFETY: the buffer has the size Windows asked for, and what VerQueryValueW
+    // points at stays inside it for as long as it is read here.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return String::new();
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut c_void).is_err() {
+            return String::new();
+        }
+        let (mut at, mut len) = (std::ptr::null_mut::<c_void>(), 0u32);
+        let ask = |key: &str, at: &mut *mut c_void, len: &mut u32| {
+            VerQueryValueW(data.as_ptr() as *const c_void, &HSTRING::from(key), at, len).as_bool() && *len > 0
+        };
+        // The first language the file has.
+        let language = if ask("\\VarFileInfo\\Translation", &mut at, &mut len) && len >= 4 {
+            let pair = at as *const u16;
+            format!("{:04x}{:04x}", pair.read_unaligned(), pair.add(1).read_unaligned())
+        } else {
+            "040904b0".into()
+        };
+        if !ask(
+            &format!("\\StringFileInfo\\{language}\\FileDescription"),
+            &mut at,
+            &mut len,
+        ) {
+            return String::new();
+        }
+        let text = std::slice::from_raw_parts(at as *const u16, len as usize);
+        String::from_utf16_lossy(text).trim_end_matches('\0').trim().to_string()
+    }
+}
+
+/// The apps with a window the user can see or bring back, topmost first.
+pub fn running() -> Vec<crate::app::Running> {
+    let mut out: Vec<crate::app::Running> = Vec::new();
+    for w in raw_windows() {
+        if !w.visible || w.cloaked || w.tool || winlist::is_shell_window(&w.class) || title(w.hwnd).is_empty() {
+            continue;
+        }
+        let (pid, _) = winlist::owner(&w);
+        if out.iter().any(|r| r.pid == pid) {
+            continue;
+        }
+        if let Some(image) = image_path(pid) {
+            let described = described(&image);
+            out.push(crate::app::Running { pid, image, described });
+        }
+    }
+    out
 }
 
 /// The real process probe for the frame guard.

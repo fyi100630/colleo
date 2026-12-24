@@ -163,7 +163,7 @@ impl Hello {
                 Some("Drive uses your real mouse and keyboard, so turn it on in Settings first.")
             }
             Mode::Background if self.private.is_none() => {
-                Some("Background works inside one app on Linux. Choose the app first.")
+                Some("Background works inside one app. Choose the app first.")
             }
             _ => None,
         }

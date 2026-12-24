@@ -182,6 +182,51 @@ fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
     }
 }
 
+/// Black over `rects` (`[x, y, w, h]`, global pixels) in a picture of
+/// `region`, a little larger than they say. Where that was, as parts of it.
+pub fn black_out(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let (sx, sy) = (img.width as f64 / region[2], img.height as f64 / region[3]);
+    let mut covered = Vec::new();
+    for [x, y, w, h] in rects {
+        let at = [
+            (x - 3.0 - region[0]) * sx,
+            (y - 3.0 - region[1]) * sy,
+            (w + 6.0) * sx,
+            (h + 6.0) * sy,
+        ];
+        let Some([x, y, w, h]) = clamp_rect(at, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let part = |v: u32, of: u32| v as f64 / of as f64;
+        covered.push([
+            part(x, img.width),
+            part(y, img.height),
+            part(w, img.width),
+            part(h, img.height),
+        ]);
+    }
+    covered
+}
+
+/// The picture as `size` RGB pixels, each the one nearest to it (`react`).
+pub fn rgb_sized(src: &Bgra, [w, h]: [u32; 2]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w as usize * h as usize * 3);
+    for y in 0..h as u64 {
+        let sy = ((2 * y + 1) * src.height as u64 / (2 * h as u64)) as u32;
+        for x in 0..w as u64 {
+            let p = src.px(((2 * x + 1) * src.width as u64 / (2 * w as u64)) as u32, sy);
+            out.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+    }
+    out
+}
+
 /// 24-bit BGR rows (GUID_WICPixelFormat24bppBGR), each padded to 4 bytes.
 /// Returns the stride and the buffer.
 pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
@@ -230,6 +275,36 @@ pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_fields_are_black_in_the_frame() {
+        let mut img = Bgra {
+            width: 100,
+            height: 50,
+            data: vec![200; 100 * 50 * 4],
+        };
+        // The picture shows global 1000..1200 by 0..100, at half size.
+        let region = [1000.0, 0.0, 200.0, 100.0];
+        let covered = black_out(
+            &mut img,
+            region,
+            &[[1040.0, 20.0, 60.0, 20.0], [5000.0, 0.0, 10.0, 10.0]],
+        );
+        assert_eq!(covered.len(), 1, "one is on another display");
+        assert_eq!(img.px(35, 15)[..3], [0, 0, 0]);
+        assert_eq!(img.px(19, 9)[..3], [0, 0, 0], "a little more than the field says");
+        assert_eq!(img.px(60, 15)[..3], [200, 200, 200]);
+        assert!((covered[0][0] - 0.18).abs() < 0.011, "{covered:?}");
+    }
+
+    #[test]
+    fn a_react_line_sees_rgb_in_its_own_size() {
+        let mut img = Bgra::black(4, 2);
+        img.data[4 * 3..4 * 4].copy_from_slice(&[1, 2, 3, 255]); // top right, as BGRA
+        let rgb = rgb_sized(&img, [2, 1]);
+        assert_eq!(rgb.len(), 6);
+        assert_eq!(rgb_sized(&img, [4, 2])[9..12], [3, 2, 1]);
+    }
 
     #[test]
     fn capture_in_session_zero_names_the_session_not_the_windows_version() {

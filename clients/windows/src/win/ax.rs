@@ -13,18 +13,18 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use colleo_client_core::backend::{Accessibility, AxAction};
+use colleo_client_core::backend::{Accessibility, AxAction, Focus};
 use colleo_client_core::privacy::{AxNode, TargetBinding};
 use colleo_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
@@ -74,7 +74,14 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// Elements that drawings follow, by the name of the drawing.
+    held: Vec<(String, TargetBinding, IUIAutomationElement)>,
 }
+
+/// How far up the dialog around the focused control may be.
+const DIALOG_UP: usize = 12;
+/// Longest text of that dialog the gate hears.
+const CONTEXT_CHARS: usize = 400;
 
 impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
@@ -100,6 +107,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                held: Vec::new(),
             })
         }
     }
@@ -182,6 +190,71 @@ impl WinAx {
                     .and_then(|p| p.CurrentDefaultAction())
                     .is_ok_and(|a| !a.is_empty()),
             }
+        }
+    }
+}
+
+/// Where an element is on the screen now; None when it is gone or not shown.
+fn rect_now(e: &IUIAutomationElement) -> Option<[f64; 4]> {
+    // SAFETY: reads on a live element; one that is gone answers with an error.
+    unsafe {
+        if e.CurrentIsOffscreen().ok()?.as_bool() {
+            return None;
+        }
+        let r = e.CurrentBoundingRectangle().ok()?;
+        let [w, h] = [r.right - r.left, r.bottom - r.top];
+        (w > 0 && h > 0).then_some([r.left as f64, r.top as f64, w as f64, h as f64])
+    }
+}
+
+impl WinAx {
+    /// The text of the dialog around `e`, "" when there is none.
+    fn dialog_text(&self, e: &IUIAutomationElement) -> String {
+        // SAFETY: walks up from a live element with this thread's client. Names only.
+        unsafe {
+            let Ok(walker) = self.uia.ControlViewWalker() else {
+                return String::new();
+            };
+            let mut at = e.clone();
+            for _ in 0..DIALOG_UP {
+                let Ok(up) = walker.GetParentElement(&at) else {
+                    return String::new();
+                };
+                let yes = |id| {
+                    up.GetCurrentPropertyValue(UIA_PROPERTY_ID(id))
+                        .ok()
+                        .and_then(|v| bool::try_from(&v).ok())
+                        .unwrap_or(false)
+                };
+                let this = UiaElement {
+                    control_type: up.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                    class_name: up.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
+                    is_dialog: yes(property::IS_DIALOG),
+                    is_modal: yes(property::WINDOW_IS_MODAL),
+                    ..Default::default()
+                };
+                if uia::is_dialog(&this) {
+                    let mut said = vec![up.CurrentName().map(|s| s.to_string()).unwrap_or_default()];
+                    let texts = self
+                        .uia
+                        .CreatePropertyCondition(
+                            UIA_ControlTypePropertyId,
+                            &windows::Win32::System::Variant::VARIANT::from(uia::control::TEXT),
+                        )
+                        .and_then(|c| up.FindAll(TreeScope_Descendants, &c));
+                    if let Ok(texts) = texts {
+                        for i in 0..texts.Length().unwrap_or(0).min(20) {
+                            if let Ok(name) = texts.GetElement(i).and_then(|t| t.CurrentName()) {
+                                said.push(name.to_string());
+                            }
+                        }
+                    }
+                    said.retain(|s| !s.trim().is_empty());
+                    return said.join(" ").chars().take(CONTEXT_CHARS).collect();
+                }
+                at = up;
+            }
+            String::new()
         }
     }
 }
@@ -283,5 +356,51 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+
+    fn focus(&mut self, target: TargetBinding) -> Option<Focus> {
+        // SAFETY: reads on the focused element; its value is never asked for.
+        unsafe {
+            let e = self.uia.GetFocusedElement().ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            // A Store app's focus is in the app's own process, as `target` is.
+            if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
+                return None;
+            }
+            let role = uia::role(e.CurrentControlType().ok()?.0).to_string();
+            let mut title = e.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            if title.trim().is_empty()
+                && let Ok(up) = self.uia.ControlViewWalker().and_then(|w| w.GetParentElement(&e))
+                && up.CurrentProcessId().is_ok_and(|p| p as u32 == pid)
+            {
+                title = up.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            }
+            Some(Focus {
+                role,
+                title: title.chars().take(uia::MAX_VALUE_CHARS).collect(),
+                context: self.dialog_text(&e),
+            })
+        }
+    }
+
+    fn hold(&mut self, name: &str, target: TargetBinding, element: &AxElement, _rect: [f64; 4]) {
+        let start = probe::memo_start_time();
+        if let Some(found) = uia::locate(&self.last, element, &start, target)
+            && let Some(live) = self.store.get(found.handle)
+        {
+            self.held.retain(|(n, _, _)| n != name);
+            self.held.push((name.into(), target, live.clone()));
+        }
+    }
+
+    fn held(&mut self, names: &[String]) -> Vec<(String, Option<[f64; 4]>)> {
+        self.held.retain(|(n, _, _)| names.contains(n));
+        self.held
+            .iter()
+            .map(|(name, target, e)| {
+                let there = probe::start_time(target.pid) == Some(target.start_time);
+                (name.clone(), rect_now(e).filter(|_| there))
+            })
+            .collect()
     }
 }

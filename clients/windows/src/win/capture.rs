@@ -19,7 +19,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, LPARAM, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
     D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
@@ -36,6 +36,7 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use super::secure::Mask;
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -56,21 +57,26 @@ impl D3d {
     fn new() -> Result<D3d, String> {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
-        // SAFETY: out pointers are valid for the call.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-        }
-        .map_err(err("D3D11 device"))?;
+        let mut create = |kind| {
+            // SAFETY: out pointers are valid for the call.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    kind,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+        };
+        // A virtual machine or a missing driver: Windows draws in software.
+        create(D3D_DRIVER_TYPE_HARDWARE)
+            .or_else(|_| create(D3D_DRIVER_TYPE_WARP))
+            .map_err(err("D3D11 device"))?;
         let device = device.ok_or("capture: no D3D11 device")?;
         let context = context.ok_or("capture: no D3D11 context")?;
         // The frame pools are free-threaded: Windows uses this device from its
@@ -253,6 +259,10 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Behind the app's interface, password fields are blacked out of every
+    /// frame of the app in front, or of the shared one.
+    pub mask: Option<Mask>,
+    covered: Vec<[f64; 4]>,
 }
 
 impl WinCapture {
@@ -277,6 +287,8 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            mask: None,
+            covered: Vec::new(),
         })
     }
 
@@ -329,6 +341,24 @@ impl WinCapture {
         }
         let d3d = &self.d3d;
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+    }
+
+    /// Black over the password fields of the app the frame shows. When it
+    /// cannot be asked in time there is no frame.
+    fn cover(&mut self, img: &mut Bgra, region: [f64; 4]) -> Result<(), String> {
+        self.covered.clear();
+        let Some(mask) = &self.mask else {
+            return Ok(());
+        };
+        let pid = match self.target {
+            Some(t) => t.pid,
+            None => probe::front().map_or(0, |(pid, _)| pid),
+        };
+        if pid == 0 || pid == probe::interface() {
+            return Ok(()); // nothing in front, or Colleo's own window
+        }
+        self.covered = frame::black_out(img, region, &mask.fields(pid)?);
+        Ok(())
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -386,12 +416,29 @@ impl Capture for WinCapture {
         probe::windows().into_iter().map(|(_, w)| w).collect()
     }
 
+    fn covered(&self) -> Vec<[f64; 4]> {
+        self.covered.clone()
+    }
+
+    fn look(&mut self, display: u32, plan: &CapturePlan, size: [u32; 2]) -> Result<Vec<u8>, String> {
+        Ok(frame::rgb_sized(&self.picture(display, plan)?.0, size))
+    }
+
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let (mut img, owner) = self.picture(display, plan)?;
+        self.cover(&mut img, plan.region)?;
+        self.encode(img, owner)
+    }
+}
+
+impl WinCapture {
+    /// The pixels `plan` allows, and whose they are.
+    fn picture(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>), String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            return Ok((img, None));
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -442,6 +489,6 @@ impl Capture for WinCapture {
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        self.encode(img, Some(target))
+        Ok((img, Some(target)))
     }
 }

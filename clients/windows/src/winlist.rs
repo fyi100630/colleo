@@ -265,6 +265,15 @@ fn refusal(name: &str) -> Option<String> {
     None
 }
 
+/// [`refusal`] for a running program, by its path.
+pub fn refusal_of(image: &str) -> Option<String> {
+    refusal(image)
+}
+
+pub fn refused(image: &str) -> bool {
+    refusal(image).is_some()
+}
+
 /// The most windows a no-match report lists.
 const MAX_CONSIDERED: usize = 40;
 /// The most characters of a window title a no-match report shows.

@@ -35,7 +35,21 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// The user's own input, from a paired phone: keys they hold are no
+    /// reason to refuse, and the app in front is theirs to choose.
+    pub theirs: bool,
+    /// Behind the app's interface: an app hears the pointer arrive before the
+    /// button goes down, and Colleo's windows step aside ([`ARRIVE_MS`]).
+    pub settles: bool,
 }
+
+/// Between the pointer's arrival and the button. An app needs to see it come,
+/// and the interface looks every 16 ms whether the pointer is still over one of
+/// its see-through windows, which let the click through from then on.
+const ARRIVE_MS: u64 = 45;
+/// After a click: without it the next one can be lost, and what is typed goes
+/// to the field from before.
+const CLICKED_MS: u64 = 25;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
@@ -211,6 +225,16 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        if self.theirs {
+            return self.drive_theirs(events);
+        }
+        let settled;
+        let events = if self.settles {
+            settled = keys::settled(events, ARRIVE_MS, CLICKED_MS);
+            &settled[..]
+        } else {
+            events
+        };
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
@@ -272,6 +296,49 @@ impl WinInput {
         self.held_layout.after_batch(&self.held, layout);
         driven?;
         Ok("hid-events")
+    }
+}
+
+impl WinInput {
+    /// For the agent, behind the app's interface.
+    pub fn settling() -> WinInput {
+        let mut w = WinInput::default();
+        w.settles = true;
+        w
+    }
+
+    /// For the user's own paired phone.
+    pub fn users() -> WinInput {
+        let mut w = WinInput::default();
+        w.theirs = true;
+        w
+    }
+
+    fn drive_theirs(&mut self, events: &[PlannedEvent]) -> Result<&'static str, String> {
+        let (screen, front_layout) = screen_and_layout();
+        let layout = self.held_layout.for_batch(front_layout);
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let driven = keys::drive(
+            events,
+            screen,
+            &layout_fn(layout),
+            &mut self.held,
+            &mut send,
+            &mut |ms| nap(ms),
+            &mut |ms, _| {
+                nap(ms);
+                Ok(())
+            },
+        );
+        self.held_layout.after_batch(&self.held, layout);
+        driven.map(|()| "hid-events")
+    }
+}
+
+/// What the agent or the phone holds does not outlive the session.
+impl Drop for WinInput {
+    fn drop(&mut self) {
+        let _ = self.let_go();
     }
 }
 

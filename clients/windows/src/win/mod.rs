@@ -7,9 +7,12 @@ pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod probe;
+pub mod secure;
+pub mod shell;
 
 use colleo_client_core::backend::Backends;
 use colleo_client_core::privacy::TargetBinding;
+use colleo_client_core::protocol::Mode;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -51,5 +54,39 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+    })
+}
+
+/// The OS side of one app session.
+pub fn app_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client_core::app::Parts, String> {
+    use colleo_client_core::hands::HandsBackend;
+
+    let target = match hello.private.as_deref() {
+        Some(name) => Some(crate::app::pick(&probe::running(), name, &probe::start_time)?),
+        None => None,
+    };
+    let mut capture = capture::WinCapture::new(target)?;
+    capture.mask = Some(secure::Mask::new());
+    let monitor = monitor::Monitor::start()?;
+    Ok(colleo_client_core::app::Parts {
+        backends: Backends {
+            capture: Box::new(capture),
+            ax: Box::new(ax::WinAx::new(hello.mode == Mode::Background)?),
+            input: Box::new(input::WinInput::settling()),
+            probe: Box::new(probe::WinProbe),
+        },
+        target,
+        monitor: Box::new(move || monitor.drain()),
+        opener: Some(Box::new(shell::open)),
+        desktop: Some(Box::new(shell::desktop)),
+        takeover: true,
+        hands: Some(Box::new(|| {
+            Ok(HandsBackend {
+                input: Box::new(input::WinInput::users()),
+                locked: Box::new(shell::locked_now_and_then()),
+                // SendInput's Unicode characters pass by an input method.
+                plain: Box::new(|_| {}),
+            })
+        })),
     })
 }

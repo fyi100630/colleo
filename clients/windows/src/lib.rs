@@ -13,6 +13,9 @@
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
+//! - the app's interface ([`app`]): a session behind JSON lines, its
+//!   shortcuts ([`hotkeys`]), what `open` opens ([`launch`]), and password
+//!   fields blacked out of every frame (`win::secure`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
 //!
@@ -20,11 +23,14 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app;
 pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
+pub mod hotkeys;
 pub mod keys;
+pub mod launch;
 pub mod uia;
 pub mod winlist;
 
@@ -61,6 +67,16 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("app") => return app::main(&args[1..]),
+        #[cfg(windows)]
+        Some("apps") => {
+            let _ = win::init();
+            println!("{}", win::shell::running_apps());
+            return 0;
+        }
+        _ => {}
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {

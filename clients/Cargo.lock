@@ -377,6 +377,7 @@ name = "colleo-windows"
 version = "0.9.1"
 dependencies = [
  "colleo-client-core",
+ "serde_json",
  "windows",
 ]
 

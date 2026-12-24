@@ -1307,7 +1307,7 @@ def test_each_colleague_has_a_voice_of_the_texts_language():
 
 
 def pages():
-    source = (APP / "colleo_app.py").read_text()
+    source = (APP / "shared.py").read_text()
     table = re.search(r"^PAGES = \{.*?^\}", source, re.MULTILINE | re.DOTALL)[0]
     return {
         page: re.findall(r'"([\w]+\.js)"', files) for page, files in re.findall(r'"(\w+)": \((.*?)\)', table, re.DOTALL)

@@ -822,6 +822,17 @@ impl<T: Transport> Client<T> {
         }))
     }
 
+    /// The strokes, `react` lines and clicks by hand that the apps' clients
+    /// have: always on Linux, on Windows behind the app's interface. The
+    /// headless Windows client stays as it is.
+    fn behind_an_app(&self) -> bool {
+        match self.cfg.platform.as_deref() {
+            Some("linux") => true,
+            Some("windows") => self.cfg.ui.is_some(),
+            _ => false,
+        }
+    }
+
     /// Whether commands wait or run now.
     pub fn acting(&self) -> bool {
         !self.queue.is_empty()
@@ -859,7 +870,7 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
-        if self.cfg.platform.as_deref() == Some("linux") {
+        if self.behind_an_app() {
             capabilities.push("drag.path".into());
             // It presses keys and clicks points, which on Linux needs the real pointer.
             let lent = self.cfg.ui.as_ref().is_some_and(|u| u.takeover) && self.cfg.mode == Mode::Background;
@@ -1447,9 +1458,9 @@ impl<T: Transport> Client<T> {
             return self.begin_react(spec, mapping, mode);
         }
         let events = plan::plan(&line, &mapping)?;
-        // Linux posts no pointer events in the background: a click there is a
-        // press of the control it points at.
-        if self.cfg.platform.as_deref() == Some("linux")
+        // Linux posts no pointer events in the background, and many Windows
+        // apps ignore posted ones: a click on a control is a press of it.
+        if self.behind_an_app()
             && mode == Mode::Background
             && let Line::Click {
                 x,
@@ -1483,7 +1494,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
         if mode == Mode::Drive
-            && self.cfg.platform.as_deref() == Some("linux")
+            && self.behind_an_app()
             && events.iter().any(|e| matches!(e, plan::PlannedEvent::Sleep { .. }))
         {
             self.acting = Some(Acting::Stroke {
@@ -1592,7 +1603,7 @@ impl<T: Transport> Client<T> {
         if mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run" }));
         }
-        if mode != Mode::Drive || self.cfg.platform.as_deref() != Some("linux") {
+        if mode != Mode::Drive || !self.behind_an_app() {
             return Err("bad_command: react needs drive mode here".into());
         }
         let windows = self.b.capture.windows();
@@ -1832,11 +1843,11 @@ impl<T: Transport> Client<T> {
                 && (e.h - el.h).abs() <= 1
         };
         let current = now.into_iter().find(same).ok_or("stale_target")?;
-        let on_linux = self.cfg.platform.as_deref() == Some("linux");
+        let by_hand = self.behind_an_app();
         let writes = matches!(current.role.as_str(), "field" | "document" | "terminal");
         let action = match line {
             // An entry's own action is what Return does there: a press only goes into it.
-            Line::PressElement { .. } if on_linux && writes => AxAction::Focus,
+            Line::PressElement { .. } if by_hand && writes => AxAction::Focus,
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
@@ -1873,7 +1884,7 @@ impl<T: Transport> Client<T> {
         }
         let mut outcome = match self.b.ax.act(target, &current, &action) {
             Ok(via) => json!({ "via": via }),
-            Err(why) if why == "stale_target" || !on_linux => return Err(why),
+            Err(why) if why == "stale_target" || !by_hand => return Err(why),
             Err(_) if c.ax_only == Some(true) => return Err("ax_focus_failed".into()),
             // Pointer and keys need the whole screen here.
             Err(why) if self.mode() != Mode::Drive => return Err(why),
