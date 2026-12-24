@@ -139,6 +139,8 @@ class UpdatePort:
 
 
 class Ui(shared.Shared):
+    no_team = "Colleagues are not available on Windows yet."
+
     def __init__(self, shell, loop):
         self.shell, self.loop = shell, loop
         self.views, self.protected = {}, False
@@ -211,9 +213,7 @@ class Ui(shared.Shared):
         self.hud = Floating(self, "hud", "", shared.BAR, focusable=True)
         self.talk = Floating(self, "dialogue", "", shared.TALK, focusable=True)
         self.note = Floating(self, "draw", "note", shared.NOTE, through=True)
-        self.preview = Floating(
-            self, "draw", "preview", [n + 2 * preview.EDGE for n in preview.SMALL], focusable=True
-        )
+        self.preview = Floating(self, "draw", "preview", [n + 2 * preview.EDGE for n in preview.SMALL], focusable=True)
         self.pip = preview.Preview(self, self.preview)
         self.hands = Floating(self, "draw", "hands", shared.HANDS)
         area = self.primary().bounds
@@ -402,7 +402,11 @@ class Ui(shared.Shared):
         from urllib.parse import unquote
 
         host, _, path = url.removeprefix("colleo://").partition("/")
-        path = unquote(path.partition("?")[0].partition("#")[0]) if host == "ui" else path.partition("?")[0].partition("#")[0]
+        path = (
+            unquote(path.partition("?")[0].partition("#")[0])
+            if host == "ui"
+            else path.partition("?")[0].partition("#")[0]
+        )
         m = shared.re.fullmatch(r"pdf/(\d+)/(.+)", path)
         if host == "app" and m and self.teamwork.allowed(file := unquote(m[2])):
             # Drawing a page takes a moment: not here.
@@ -751,7 +755,21 @@ class Said:
         return json.dumps(self.value)
 
 
+def check():
+    """The package's own test: every part is there and every page can be put together. No window, nothing sent."""
+    ui = Ui(None, None)
+    said = [ui.resource("ui", f"{page}.html")[0] for page in shared.PAGES]
+    files = {f for text in said for f in shared.re.findall(rb'(?:src|href)="colleo://ui/([^"]+)"', text)}
+    missing = [f.decode() for f in files if ui.resource("ui", f.decode())[0] is None]
+    ui.settings = store.Settings(Path(os.devnull))
+    ui.set_words()
+    print(f"colleo {shared.read_version()}: {len(said)} pages, {len(files)} files, missing: {missing or 'none'}")
+    return 1 if missing else 0
+
+
 def main(argv):
+    if "--check" in argv:
+        return check()
     win32.real_pixels()
     # What goes to the shell is JSON alone; anything else that prints goes to the log.
     out = sys.stdout.buffer

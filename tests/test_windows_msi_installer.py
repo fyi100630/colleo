@@ -44,14 +44,18 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_the_start_menu_entry_opens_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Colleo" and link.get("Target") == "[INSTALLFOLDER]colleo.cmd"
+    assert link.get("Name") == "Colleo" and link.get("Target") == "[INSTALLFOLDER]app\\Colleo.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
+    # Without the app's id Windows shows none of its notifications.
+    prop = link.find(f"{W}ShortcutProperty")
+    assert prop.get("Key") == "System.AppUserModel.ID"
+    assert f'"{prop.get("Value")}"' in (ROOT / "clients/windows/app/shell/main.js").read_text(encoding="utf-8")
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
@@ -323,7 +327,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Colleo"',
         "Start Menu\\Programs\\Colleo.lnk",
-        'Join-Path $InstallDir "colleo.cmd"',
+        'Join-Path $InstallDir "app\\Colleo.exe"',
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",

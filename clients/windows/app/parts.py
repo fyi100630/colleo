@@ -22,6 +22,7 @@ for folder in map(str, (SHARED, HERE)):
 import computer  # noqa: E402
 import desktop  # noqa: E402
 import plans  # noqa: E402
+import words  # noqa: E402
 
 computer.__dict__["DESKTOP"] = ()
 
@@ -34,6 +35,17 @@ def launcher():
 computer.launcher = launcher
 for thing in (computer.Brain.__init__, computer.Client.__init__, computer.SpeechModels.__init__, computer.apps):
     thing.__defaults__ = tuple(launcher if getattr(d, "__name__", "") == "launcher" else d for d in thing.__defaults__)
+
+
+import voices  # noqa: E402 - it takes the launcher from `computer` as it is loaded
+
+# ---- words: where the Ubuntu app names something Ubuntu has
+
+for code, pairs in {
+    "en": (("in your keyring", "in Windows' Credential Manager"), ("on Ubuntu", "on Windows")),
+    "zh-Hant": (("你的鑰匙圈", " Windows 認證管理員"), ("鑰匙圈", " Windows 認證管理員"), ("Ubuntu 版", "Windows 版")),
+}.items():
+    words.COMPUTER[code] = (*pairs, *words.COMPUTER[code])
 
 
 # ---- the coding tools
@@ -261,8 +273,6 @@ class ColleagueVoices:
                 self._next()
 
     def _next(self):
-        import voices
-
         if not self.lines:
             return self.speaking(None, "")
         turn, (text, who, voice, seat, own) = self.round, self.lines[0]

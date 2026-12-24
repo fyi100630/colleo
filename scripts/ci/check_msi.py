@@ -13,7 +13,7 @@ clean Windows does not have.
 what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
-  - the Start menu entry "Colleo" running colleo.cmd;
+  - the Start menu entry "Colleo" running app\\Colleo.exe;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
@@ -37,6 +37,10 @@ from pathlib import Path
 UPGRADE_CODE = "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"
 # Paths under the install folder, compared without case.
 REQUIRED_FILES = (
+    "app\\Colleo.exe",
+    "app\\resources\\app\\main.js",
+    "app\\resources\\app\\app\\colleo_app.py",
+    "app\\resources\\app\\app\\shared\\core.py",
     "colleo.cmd",
     "colleo-brain.cmd",
     "bin\\colleo-brain.cmd",
@@ -200,8 +204,8 @@ def problems(tables: dict[str, Table]) -> list[str]:
     if "Shortcut" not in tables:
         out.append("no Shortcut table: no Start menu entry")
     else:
-        launcher = shipped.get("colleo.cmd")
-        targets = {"[installfolder]colleo.cmd"} | ({f"[#{launcher}]".lower()} if launcher else set())
+        launcher = shipped.get("app\\colleo.exe")
+        targets = {"[installfolder]app\\colleo.exe"} | ({f"[#{launcher}]".lower()} if launcher else set())
         entry = [
             s
             for s in tables["Shortcut"]
@@ -210,7 +214,7 @@ def problems(tables: dict[str, Table]) -> list[str]:
             and s.get("Target", "").lower() in targets
         ]
         if not entry:
-            out.append("Shortcut table: no Start menu entry Colleo running colleo.cmd")
+            out.append("Shortcut table: no Start menu entry Colleo running app\\Colleo.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

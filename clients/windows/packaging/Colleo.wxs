@@ -2,10 +2,10 @@
   Colleo for Windows: the client binary and the bundled brain (python.org's
   signed embeddable CPython with the brain and its pinned dependencies). WiX
   Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
-  files and passes the three variables below.
+  files and passes the three variables below. app\ is the app: Electron with
+  the windows, and the Python that decides (clients/windows/app).
   Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Colleo" runs colleo.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
+  entry "Colleo" opens the app; colleo.cmd is the client in a terminal. The installer shows the license, progress, and a last page that says
   where Colleo went and how to start it. Apps and features lists it.
 
   Built on the public msi job, which also installs it, checks the Start menu
@@ -43,16 +43,18 @@
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
-         Start menu in a per-machine install). cmd.exe runs the launcher, so
-         no new program ships for it. A shortcut's component needs a registry
+         Start menu in a per-machine install). A shortcut's component needs a registry
          key path under HKCU (ICE43), as in WiX's own Start menu example. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
         <Shortcut Id="ColleoStart"
                   Name="Colleo"
-                  Description="Start the Colleo brain and give it tasks"
-                  Target="[INSTALLFOLDER]colleo.cmd"
-                  WorkingDirectory="INSTALLFOLDER" />
+                  Description="Talk to your computer and let it work"
+                  Target="[INSTALLFOLDER]app\Colleo.exe"
+                  WorkingDirectory="INSTALLFOLDER">
+          <!-- Windows shows an app's notifications only under the id of its Start menu entry (shell/main.js). -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="ai.colleo.app" />
+        </Shortcut>
         <RegistryValue Root="HKCU" Key="Software\Colleo" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>

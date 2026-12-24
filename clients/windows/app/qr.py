@@ -39,7 +39,8 @@ def correction(data, n):
 
 def codewords(data):
     """(version, every codeword in its order)."""
-    for version, (extra_words, sizes) in BLOCKS.items():
+    for version, block in BLOCKS.items():
+        extra_words, sizes = block
         count = 8 if version < 10 else 16
         room = sum(sizes)
         if 4 + count + 8 * len(data) <= 8 * room:

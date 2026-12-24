@@ -42,11 +42,17 @@ def good() -> dict:
             d(BIN, "INSTALLFOLDER", "bin"),
             d(BRAIN, "INSTALLFOLDER", "brain"),
             d(PY, BRAIN, "pyth~1|python"),
+            d("dApp", "INSTALLFOLDER", "app"),
+            d("dRes", "dApp", "resou~1|resources"),
+            d("dShell", "dRes", "app"),
+            d("dOwn", "dShell", "app"),
+            d("dShared", "dOwn", "shared"),
         ],
         "Component": [
             c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"))
         ]
-        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)],
+        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)]
+        + [c("cApp", "dApp"), c("cMain", "dShell"), c("cOwn", "dOwn"), c("cCore", "dShared")],
         "File": [
             f("fLaunch", "cLaunch", "abcd.cmd|colleo.cmd"),
             f("fBrain", "cBrain", "efgh.cmd|colleo-brain.cmd"),
@@ -54,13 +60,17 @@ def good() -> dict:
             f("fBinBrain", "cBinBrain", "ijkl.cmd|colleo-brain.cmd"),
             f("fExe", "cExe", "mnop.exe|colleo-windows.exe"),
             f("fPy", "cPy", "python.exe"),
+            f("fApp", "cApp", "Colleo.exe"),
+            f("fMain", "cMain", "main.js"),
+            f("fOwn", "cOwn", "colleo~1.py|colleo_app.py"),
+            f("fCore", "cCore", "core.py"),
         ],
         "Shortcut": [
             {
                 "Shortcut": "ColleoStart",
                 "Directory_": "ProgramMenuFolder",
                 "Name": "Colleo",
-                "Target": "[INSTALLFOLDER]colleo.cmd",
+                "Target": "[INSTALLFOLDER]app\\Colleo.exe",
             }
         ],
         "Environment": [{"Environment": "ColleoPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
@@ -133,7 +143,7 @@ def test_each_missing_piece_fails(change, needle):
 
 def test_a_shortcut_to_the_file_key_and_a_dot_folder_pass():
     t = good()
-    t["Shortcut"][0]["Target"] = "[#fLaunch]"
+    t["Shortcut"][0]["Target"] = "[#fApp]"
     # "." adds no folder; "target:source" keeps the target.
     t["Directory"].append({"Directory": "dSame", "Directory_Parent": "INSTALLFOLDER", "DefaultDir": ".:src"})
     t["Component"][0]["Directory_"] = "dSame"

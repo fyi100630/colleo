@@ -299,6 +299,8 @@ class Ripple:
 
 
 class Shared(team_windows.TeamPages):
+    no_team = "Colleagues need a newer Linux kernel."  # why the brain has none here
+
     def arrange(self):
         a = self.teamwork.shared().get_workarea()
         self.edge = a.x + a.width
@@ -842,7 +844,7 @@ class Shared(team_windows.TeamPages):
             self.qr = desktop.qr(f"{phone['url']}/app#code={code}" if phone.get("hosted") else phone.get("url") or "")
         team = self.app.team
         if self.app.status == "connected" and team is None and self.app.ready.get("team") is False:
-            team = {"unavailable": w("Colleagues need a newer Linux kernel.")}
+            team = {"unavailable": w(self.no_team)}
         return {
             **self.app.settings_view(), "team": team, "login": self.here.autostart.exists(), "version": self.version,
             "languages": [[c, n] for c, n in words.NAMES], "microphones": self.mics, "apps": self.running_apps,

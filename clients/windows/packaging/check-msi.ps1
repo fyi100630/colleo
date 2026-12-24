@@ -65,7 +65,7 @@ if ($Entry.Publisher -ne "Colleo") { throw "Apps and features: publisher '$($Ent
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("colleo.cmd", "colleo-brain.cmd", "bin\colleo-brain.cmd", "bin\colleo-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("app\Colleo.exe", "app\resources\app\app\colleo_app.py", "colleo.cmd", "colleo-brain.cmd", "bin\colleo-brain.cmd", "bin\colleo-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -107,7 +107,7 @@ if ($Launcher -match "[^\r]`n") { throw "colleo.cmd was installed with LF-only l
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "colleo.cmd"
+$Want = Join-Path $InstallDir "app\Colleo.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Colleo -> $($Link.TargetPath)"
 

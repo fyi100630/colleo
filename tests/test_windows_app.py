@@ -1,0 +1,496 @@
+"""The Windows app (clients/windows/app) on any system: its loop, its windows and
+displays, what it says to the shell, its own QR codes and updates. A recorder
+stands in for Electron; nothing is captured, clicked or sent."""
+
+import hashlib
+import importlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "clients/windows/app"
+SHARED = ROOT / "clients/linux/app"
+PACKAGING = ROOT / "clients/windows/packaging"
+
+
+def load():
+    """The app's modules, without leaving its short names (or the Ubuntu app's) behind."""
+    names = {p.stem for d in (APP, SHARED) for p in d.glob("*.py")}
+    kept = {n: sys.modules.pop(n) for n in names if n in sys.modules}
+    path = list(sys.path)
+    sys.path.insert(0, str(APP))
+    try:
+        importlib.import_module("colleo_app")
+        return SimpleNamespace(**{n: sys.modules[n] for n in names if n in sys.modules})
+    finally:
+        sys.path[:] = path
+        for n in names:
+            sys.modules.pop(n, None)
+        sys.modules.update(kept)
+
+
+app = load()
+Rect = app.toolkit.Rect
+
+
+def display(x, y, w, h, scale=1.0, px=None, primary=False, name="Screen", bar=48):
+    box = lambda x, y, w, h: {"x": x, "y": y, "width": w, "height": h}  # noqa: E731
+    px = px or (x, y, round(w * scale), round(h * scale))
+    return {
+        "name": name, "primary": primary, "scale": scale, "bounds": box(x, y, w, h), "work": box(x, y, w, h - bar),
+        "px": box(*px),
+    }  # fmt: skip
+
+
+class Shell(app.toolkit.Shell):
+    def __init__(self, loop):
+        super().__init__(loop, io.BytesIO(), io.BytesIO())
+        self.said = []
+
+    def do(self, what, **more):
+        json.dumps(more)  # it has to fit in a line
+        self.said.append((what, more))
+
+    def of(self, what):
+        return [m for w, m in self.said if w == what]
+
+
+@pytest.fixture
+def ui(tmp_path, monkeypatch):
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    c = app.colleo_app
+    monkeypatch.setattr(c.Ui, "start_client", lambda self: None)
+    monkeypatch.setattr(app.computer, "apps", lambda: [])
+    monkeypatch.setattr(app.computer.SpeechModels, "refresh", lambda self: None)
+    monkeypatch.setattr(c, "Keys", lambda: SimpleNamespace(keys={}, problem="", save=lambda *_: ""))
+    monkeypatch.setattr(app.desktop, "light_taskbar", lambda: False)
+    monkeypatch.setattr(app.win32, "front", lambda: 0)
+    pointer = [100, 100]
+    monkeypatch.setattr(app.win32, "pointer", lambda: tuple(pointer))
+    loop = app.toolkit.Loop()
+    u = c.Ui(Shell(loop), loop)
+    u.pointer_at = pointer
+    u.on_hello([display(0, 0, 1600, 1000, primary=True)], False, False, {}, ["en-US"])
+    yield u
+    u.started = False
+    loop.quit()
+
+
+def run(ui, seconds=0.2):
+    """The loop for a moment."""
+    ui.loop.over = False
+    ui.timer(seconds, ui.loop.quit)
+    ui.loop.run()
+
+
+# ---- the loop
+
+
+def test_the_loop_keeps_time_and_order_and_survives_a_bad_moment(capsys):
+    loop, out = app.toolkit.Loop(), []
+    loop.when_idle(lambda: out.append("idle"))
+    loop.soon(out.append, "first")
+    loop.soon(lambda: 1 / 0)
+    loop.soon(out.append, "second")
+    ticks = []
+    loop.every(10, lambda: ticks.append(1) or len(ticks) < 3)
+    gone = loop.every(1, lambda: out.append("never"))
+    loop.drop(gone)
+    app.toolkit.Timer(loop, 0.15, loop.quit)
+    threading.Thread(target=lambda: loop.soon(out.append, "thread")).start()
+    loop.run()
+    assert out.index("first") < out.index("second") and "never" not in out and "thread" in out
+    assert "idle" in out and len(ticks) == 3, "it ends when it says no"
+    assert "ZeroDivisionError" in capsys.readouterr().err
+
+
+def test_a_question_waits_while_everything_else_goes_on():
+    loop = app.toolkit.Loop()
+    shell, went = Shell(loop), []
+    loop.every(5, lambda: went.append(1) or True)
+    app.toolkit.Timer(loop, 0.08, lambda: shell.answered(1, 2))
+    assert shell.wait("ask", title="?") == 2 and len(went) > 3
+    assert shell.of("ask") == [{"n": 1, "title": "?"}]
+
+
+def test_events_of_the_shell_arrive_on_the_loop_and_its_end_ends_the_app():
+    loop, heard, over = app.toolkit.Loop(), [], []
+    lines = io.BytesIO(b'{"e":"tray","n":1}\nnot json\n{"e":"quit"}\n')
+    shell = app.toolkit.Shell(loop, io.BytesIO(), lines)
+    shell.listen(heard.append, lambda: (over.append(1), loop.quit()))
+    loop.run()
+    assert [m["e"] for m in heard] == ["tray", "quit"] and over == [1]
+
+
+# ---- displays of different scales
+
+
+def test_places_go_between_the_windows_units_and_real_pixels(ui):
+    # A laptop at 150 % and a monitor at 100 % to its right, as Windows and Electron count them.
+    ui.on_displays(
+        [display(0, 0, 1280, 720, 1.5, primary=True), display(1280, 0, 1920, 1080, 1, (1920, 0, 1920, 1080))]
+    )
+    assert ui.to_ui(960, 540) == (640, 360)
+    assert ui.to_ui(1930, 20) == (1290, 20)
+    assert ui.to_px([1290, 20, 100, 50]) == [1930, 20, 100, 50]
+    assert ui.to_px([600, 300, 100, 50]) == [900, 450, 150, 75]
+    assert ui.display_at(2000, 5) == [1920, 0, 1920, 1080]
+    assert ui.everywhere() == Rect(0, 0, 3200, 1080)
+    assert ui.to_ui(-50, 10)[0] < 0, "the nearest display counts for a place beside them"
+
+
+# ---- windows
+
+
+def test_the_start_makes_every_floating_window_and_the_setup(ui):
+    made = ui.shell.of("make")
+    floats = [m["url"] for m in made if m["kind"] == "float"]
+    assert floats[0] == "colleo://ui/hud.html#" and "colleo://ui/draw.html#draw" in floats
+    assert [m["url"] for m in made if m["kind"] == "frame"] == ["colleo://ui/windows.html#setup"]
+    assert len({m["id"] for m in made}) == len(made)
+
+
+def test_a_framed_window_has_room_for_its_shadow_and_clicks_only_on_its_card(ui):
+    w, m = ui.windows["setup"], app.toolkit.MARGIN
+    assert w.outer == Rect(w.card.x - m, w.card.y - m, w.card.width + 2 * m, w.card.height + 2 * m)
+    assert ui.shell.of("rects")[-1]["rects"] == [[m, m, w.card.width, w.card.height]]
+    ui.shell.said.clear()
+    w.set_card(10, 20, 720, 700)
+    assert ui.shell.of("place")[-1] == {"id": w.id, "x": 10 - m, "y": 20 - m, "w": 720 + 2 * m, "h": 700 + 2 * m}
+    assert w.screen_rects() == [[10, 20, 720, 700]]
+    w.folded = True
+    assert w.screen_rects() == [], "a minimized window covers nothing"
+
+
+def test_a_window_on_a_small_display_fits_it(ui):
+    ui.on_displays([display(0, 0, 1024, 600, primary=True)])
+    ui.open_window("dashboard")
+    card = ui.windows["dashboard"].card
+    assert card.width <= 1024 and card.y >= 0 and card.y + card.height <= 552
+
+
+def test_zoom_fills_the_display_and_goes_back(ui):
+    ui.open_window("dashboard")
+    w = ui.windows["dashboard"]
+    before = w.card
+    w.frame("zoom")
+    assert w.full and w.card == Rect(0, 0, 1600, 952) == w.outer, "no shadow, no gap"
+    w.frame("zoom")
+    assert w.card == before and not w.full
+    ui.open_window("settings")
+    s = ui.windows["settings"]
+    s.frame("zoom")
+    assert not s.full, "as on the Mac, only the team's windows change size"
+
+
+def test_the_window_follows_the_pointer_until_the_button_is_up(ui, monkeypatch):
+    w, down = ui.windows["setup"], [True]
+    monkeypatch.setattr(ui, "button_down", lambda: down[0])
+    start = w.card
+    w.frame("move")
+    ui.pointer_at[:] = [150, 80]
+    run(ui, 0.06)
+    assert (w.card.x, w.card.y) == (start.x + 50, start.y - 20) and w.card[2:] == start[2:]
+    down[0] = False
+    run(ui, 0.06)
+    ui.pointer_at[:] = [500, 500]
+    run(ui, 0.06)
+    assert w.card.x == start.x + 50, "it was let go"
+    assert [m["on"] for m in ui.shell.of("held")] == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("sides", "move", "want"),
+    [
+        ("e", (30, 99), (100, 100, 530, 400)),
+        ("nw", (10, 20), (110, 120, 490, 380)),
+        ("nw", (900, 900), (300, 200, 300, 300)),
+        ("s", (0, -900), (100, 100, 500, 300)),
+    ],
+)
+def test_an_edge_moves_alone_and_never_under_the_smallest_size(sides, move, want):
+    assert app.toolkit.sized(Rect(100, 100, 500, 400), sides, *move, (300, 300)) == want
+
+
+def test_a_page_hears_nothing_before_it_is_there_and_then_everything_in_order(ui):
+    page = ui.hud.page
+    ui.shell.said.clear()
+    page.call("show", 1)
+    page.call("show", 2)
+    assert not ui.shell.of("call")
+    page.loaded()
+    assert [m["args"] for m in ui.shell.of("call")] == [(1,), (2,)]
+
+
+def test_the_note_lets_every_click_through_and_is_no_window_of_ours(ui):
+    ui.client = SimpleNamespace(send=lambda op: ops.append(op), close=lambda: None)
+    ops = []
+    ui.note.rects = [[0, 0, 200, 200, 0]]
+    ui.note.shown = ui.hud.shown = True
+    ui.hud.rects = [[44, 10, 640, 57, 28]]
+    ui.hud.outer = Rect(400, 0, 728, 383)
+    ui.told = None
+    ui.tell_windows()
+    first = next(op for op in ops if op["op"] == "windows")
+    assert [444, 10, 640, 57] in first["rects"] and [0, 0, 200, 200] not in first["rects"]
+    ui.client = None
+
+
+def test_colleo_is_not_in_the_pictures_it_sends_unless_the_user_wants_that(ui):
+    ui.app.status = "connected"
+    ui.push()
+    assert ui.shell.of("protect")[-1] == {"on": True}
+    ui.settings.set("seeColleo", True)
+    ui.push()
+    assert ui.shell.of("protect")[-1] == {"on": False}
+
+
+def test_a_menu_says_what_was_picked_and_gives_the_keyboard_back(ui, monkeypatch):
+    went = []
+    monkeypatch.setattr(ui, "focus_back", lambda: went.append("back"))
+    ui.hud.shown = True
+    ui.menu(ui.hud, [("A", lambda: went.append("a")), None, ("More", [("B", lambda: went.append("b"))])])
+    asked = ui.shell.of("menu")[-1]
+    assert asked["rows"] == [{"label": "A", "n": 0}, None, {"label": "More", "items": [{"label": "B", "n": 1}]}]
+    ui.on_answer(asked["n"], 1)
+    assert went == ["back", "b"] and not ui.hud.takes_keys
+
+
+# ---- pages and files
+
+
+def test_the_package_check_finds_every_file_of_every_page(capsys):
+    assert app.colleo_app.check() == 0 and "missing: none" in capsys.readouterr().out
+
+
+def test_files_are_served_with_a_policy_and_only_from_the_apps_own_folders(ui):
+    ui.on_fetch(1, "colleo://ui/hud.html#", "")
+    page = ui.shell.of("fetched")[-1]
+    assert page["status"] == 200 and "default-src 'none'" in page["headers"]["content-security-policy"]
+    for url in ("colleo://ui/../store.py", "colleo://ui/own/../colleo_app.py", "colleo://ui/own/%2e%2e/win32.py",
+                "colleo://app/file/C:/Windows/win.ini", "colleo://app/board//etc/passwd", "colleo://other/x"):  # fmt: skip
+        ui.on_fetch(2, url, "")
+        assert ui.shell.of("fetched")[-1]["status"] == 404, url
+
+
+def test_a_video_is_sent_in_the_parts_it_asks_for(ui):
+    ui.answer(3, b"0123456789", "video/mp4", "bytes=2-4")
+    m = ui.shell.of("fetched")[-1]
+    assert (m["status"], m["headers"]["content-range"], m["body"]) == (206, "bytes 2-4/10", "MjM0")
+    ui.answer(3, b"0123456789", "video/mp4", "bytes=50-")
+    assert ui.shell.of("fetched")[-1]["status"] == 200
+
+
+# ---- the app in front
+
+
+def test_the_app_in_front_is_the_users_and_never_colleo_or_the_taskbar(ui, monkeypatch):
+    w32, now = app.win32, [11]
+    pids, classes = {11: 5, 12: 6, 13: 99, 14: 7}, {14: "Shell_TrayWnd"}
+    monkeypatch.setattr(w32, "front", lambda: now[0])
+    monkeypatch.setattr(w32, "pid_of", lambda w: pids.get(w, 0))
+    monkeypatch.setattr(w32, "class_of", lambda w: classes.get(w, "X"))
+    monkeypatch.setattr(ui, "own_pid", lambda: 99)
+    names = {5: "Notepad", 6: "Paint"}
+    monkeypatch.setattr(
+        app.computer, "apps", lambda: [{"pid": p, "name": n, "active": pids[now[0]] == p} for p, n in names.items()]
+    )
+    ui.watch_front()
+    run(ui, 0.1)
+    assert ui.front_app() == ("Notepad", 5)
+    for other in (13, 14):  # Colleo's own window, the taskbar
+        now[0] = other
+        ui.watch_front()
+        run(ui, 0.05)
+        assert ui.front_app() == ("Notepad", 5)
+    now[0] = 12
+    ui.watch_front()
+    run(ui, 0.1)
+    assert ui.front_app() == ("Paint", 6)
+
+
+# ---- sound
+
+
+def test_only_the_open_microphone_is_heard(ui):
+    got, failed = [], []
+    first = app.parts.Microphone(ui.shell, "", False, got.append, lambda: failed.append(1))
+    second = app.parts.Microphone(ui.shell, "usb", True, got.append, lambda: failed.append(2))
+    ui.on_sound({"e": "pcm", "id": first.id, "pcm": "AAA="})
+    ui.on_sound({"e": "pcm", "id": second.id, "pcm": "AQI="})
+    ui.on_sound({"e": "mic_failed", "id": second.id})
+    assert got == [b"\x01\x02"] and failed == [2]
+    second.close()
+    ui.on_sound({"e": "pcm", "id": second.id, "pcm": "AQI="})
+    assert len(got) == 1 and ui.shell.of("sound")[-1]["fn"] == "micOff"
+
+
+def test_colleagues_speak_one_after_the_other_and_stop_at_once(ui):
+    heard = []
+    v = app.parts.ColleagueVoices(ui.speech_out, lambda who, text: heard.append(who))
+    ui.speech_out.voices = [("Zira", "en-US"), ("Hanhan", "zh-TW")]
+    v.say("The page is ready", "a", "", 0, "en")
+    v.say("這個按鈕是藍色的", "b", "", 1, "en")
+    said = [m["args"] for m in ui.shell.of("sound") if m["fn"] == "speak"]
+    assert len(said) == 1 and said[0][2] == "Zira" and v.busy
+    ui.speech_out.over(said[0][0])
+    said = [m["args"] for m in ui.shell.of("sound") if m["fn"] == "speak"]
+    assert said[1][2] == "Hanhan" and heard == ["a", "b"]
+    v.stop()
+    assert heard[-1] is None and not v.busy
+    ui.speech_out.over(said[1][0])
+    assert len(heard) == 3, "its end is no news after a stop"
+
+
+# ---- this system's own
+
+
+def test_shortcuts_read_as_on_a_windows_keyboard():
+    assert app.desktop.shown("ctrl+alt+space") == "Ctrl + Alt + Space"
+    assert app.desktop.shown("super+shift+escape") == "Win + Shift + Esc"
+    assert "super+l" in app.desktop.RESERVED and app.store.DEFAULTS["open"] not in app.desktop.RESERVED
+
+
+def test_words_name_windows_and_never_ubuntu():
+    for code in ("en", "zh-Hant"):
+        w = app.words.Words(code, (ROOT / "src/colleo/lang", SHARED / "ui/lang", APP / "lang"))
+        said = [w("Key checked and saved in your keyring."), w("Virtual machines are not available on Ubuntu.")]
+        assert not re.search("Ubuntu|keyring|鑰匙圈", " ".join(said)), said
+        assert w(app.colleo_app.Ui.no_team)
+    assert "Windows" in w(app.colleo_app.Ui.no_team) and w(app.colleo_app.Ui.no_team) != app.colleo_app.Ui.no_team
+
+
+def test_a_tool_is_set_up_with_its_makers_own_installer():
+    for cli in app.plans.TOOLS:
+        text = app.parts.setup_script(cli)
+        assert re.findall(r"https://[^\s'\"`]+", text) == [app.plans.INSTALLERS[cli]] * 2
+        assert app.plans.LOGIN[cli] in text and "{" * 2 not in text
+
+
+SIGN_IN = """
+import sys, time
+print("Open https://auth.openai.com/oauth/authorize?x=1 now", flush=True)
+time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)
+"""
+
+
+def test_a_sign_in_shows_its_page_and_its_end(tmp_path, monkeypatch):
+    tool = tmp_path / "codex"
+    tool.write_text(f"#!{sys.executable}\n{SIGN_IN}")
+    tool.chmod(0o755)
+    if sys.platform == "win32":
+        pytest.skip("the stand-in is a script")
+    pages, done = [], []
+    app.parts.SignIn("codex", pages.append, lambda *how: done.append(how), launch=(str(tool), {}))
+    end = time.monotonic() + 10
+    while not done and time.monotonic() < end:
+        time.sleep(0.02)
+    assert pages == ["https://auth.openai.com/oauth/authorize?x=1"] and done == [(0, False)]
+
+
+def test_a_qr_code_has_its_fixed_parts_and_grows_with_the_text():
+    rows = app.qr.rows("https://example.com/app#code=482913")
+    assert len(rows) == len(rows[0]) and rows[1].startswith(" #######") and rows[7].startswith(" #######")
+    assert {len(app.qr.matrix("x" * n)) for n in (17, 18, 271)} == {21, 25, 57}
+    with pytest.raises(ValueError):
+        app.qr.matrix("x" * 272)
+    # The example of ISO/IEC 18004's annex I: ten correction words for "01234567" as numbers.
+    data = [0x10, 0x20, 0x0C, 0x56, 0x61, 0x80, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11, 0xEC, 0x11]
+    assert app.qr.correction(data, 10) == [0xA5, 0x24, 0xD4, 0xC1, 0xED, 0x36, 0xC7, 0x87, 0x2C, 0x55]
+
+
+# ---- updates
+
+
+def test_an_update_is_checked_again_and_installed_only_after_the_app_ended(tmp_path):
+    left = []
+    port = SimpleNamespace(then_install=None, leave=lambda: left.append(1))
+    u = app.colleo_app.Updates(lambda: "x", port, "0.9.1", tmp_path)
+    assert u.command("check")[-1] == "windows-x64"
+    msi = tmp_path / "download.msi"
+    msi.write_bytes(b"MSI")
+    assert "changed" in u.root("install", str(msi), "0" * 64, "0.9.2") and port.then_install is None
+    good = hashlib.sha256(b"MSI").hexdigest()
+    assert u.root("install", str(msi), good, "0.9.2") == ""
+    msi.unlink()  # as updates.install does
+    path, sha256 = port.then_install
+    assert Path(path).read_bytes() == b"MSI" and sha256 == good and u.back_to is None
+
+
+def test_the_installer_script_checks_the_file_while_nobody_can_change_it():
+    text = (APP / "install-update.ps1").read_text()
+    held, checked, run_, freed = (
+        text.index(x) for x in ("[IO.File]::Open(", "$is -eq $Sha256", "-Verb RunAs", "$file.Dispose()")
+    )
+    assert held < checked < run_ < freed and "'Read', 'Read'" in text
+
+
+# ---- the shell and the package
+
+
+def test_the_shell_keeps_the_pages_away_from_the_system():
+    main = (APP / "shell/main.js").read_text(encoding="utf-8")
+    for needle in ("sandbox: true", "contextIsolation: true", "nodeIntegration: false", 'action: "deny"',
+                   "disable-component-update", "setSpellCheckerEnabled(false)", "onBeforeRequest"):  # fmt: skip
+        assert needle in main, needle
+    preload = (APP / "shell/preload.js").read_text(encoding="utf-8")
+    assert re.findall(r"ipcRenderer\.(\w+)", preload) == ["send"], "a page can only say something"
+
+
+def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round():
+    main = (APP / "shell/main.js").read_text(encoding="utf-8")
+    does = main[main.index("const DOES = {") : main.index("ipcMain.on(")]
+    known = set(re.findall(r"^  (?:async )?(\w+)(?=\(m?\) \{|,$|: \w+,$)", does, re.MULTILINE))
+    source = "\n".join(p.read_text(encoding="utf-8") for p in APP.glob("*.py"))
+    asked = set(re.findall(r'shell\.(?:do|ask|wait)\(\s*"(\w+)"', source))
+    assert asked <= known, asked - known
+    events = set(re.findall(r'\bsay\("(\w+)"', main))
+    heard = {n[3:] for n in dir(app.colleo_app.Ui) if n.startswith("on_")}
+    assert events <= heard, events - heard
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("name", ["main.js", "preload.js", "sound.js", "worklet.js"])
+def test_the_shells_scripts_parse(name):
+    out = subprocess.run(["node", "--check", APP / "shell" / name], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+
+
+def test_the_package_turns_electrons_side_doors_off_and_pins_what_it_downloads(tmp_path):
+    sys.path.insert(0, str(PACKAGING))
+    try:
+        stage = importlib.import_module("stage_app")
+    finally:
+        sys.path.remove(str(PACKAGING))
+        sys.modules.pop("stage_app", None)
+    exe = b"MZ.." + stage.SENTINEL + bytes([1, 8]) + b"10111101" + b".."
+    assert stage.fuses(exe) == b"MZ.." + stage.SENTINEL + bytes([1, 8]) + b"00001101" + b".."
+    for broken in (b"MZ", exe + stage.SENTINEL, exe.replace(b"10111101", b"1r1r1101")):
+        with pytest.raises(SystemExit):
+            stage.fuses(broken)
+    file = tmp_path / "x"
+    file.write_bytes(b"other")
+    with pytest.raises(SystemExit):
+        stage.fetch("https://example.invalid/x", "0" * 64, file)
+    assert not file.exists()
+    stage.app(tmp_path / "app", "1.2.3")
+    shared = {p.name for p in (tmp_path / "app/app/shared").iterdir()}
+    assert {"core.py", "shared.py", "ui", "lang"} <= shared and not {"desktop.py", "colleo_app.py"} & shared
+    assert json.loads((tmp_path / "app/package.json").read_text())["version"] == "1.2.3"
+    out = subprocess.run(
+        [sys.executable, "-I", "-B", tmp_path / "app/app/colleo_app.py", "--check"], capture_output=True, text=True
+    )
+    assert out.returncode == 0 and "missing: none" in out.stdout, out.stderr

@@ -15,7 +15,8 @@
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
-  4. WiX Toolset 5 (pinned) builds out\Colleo-<version>-x64.msi.
+  4. The app: Electron and the Python around it (stage_app.py).
+  5. WiX Toolset 5 (pinned) builds out\Colleo-<version>-x64.msi.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
@@ -252,6 +253,17 @@ if (-not (Test-Ascii $LicenseText)) { throw "LICENSE must be ASCII for the RTF l
 $LicenseRtf = Join-Path $Out "license.rtf"
 $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -replace "`r?`n", "\par`r`n"
 [IO.File]::WriteAllText($LicenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16 " + $Body + "}", [Text.Encoding]::ASCII)
+
+Write-Host "app: Electron with the windows, and the Python that decides"
+$AppDir = Join-Path $Stage "app"
+& $HostPython -I (Join-Path $Here "stage_app.py") $AppDir $Version (Join-Path $Out "app-cache")
+if ($LASTEXITCODE -ne 0) { throw "the app could not be put together" }
+$AppPython = Join-Path $AppDir "resources\app\app"
+& $Python -I -B -m compileall -f -q --invalidation-mode unchecked-hash -s $AppPython -p "app" $AppPython
+if ($LASTEXITCODE -ne 0) { throw "compileall of the app failed" }
+# It starts, reads its pages and says so, without a window.
+& $Python -I -B (Join-Path $AppPython "colleo_app.py") --check
+if ($LASTEXITCODE -ne 0) { throw "the app does not start in the bundled Python" }
 
 # Nothing in the package may name the checkout or the stage folder: fail the
 # build if any file does. The cargo home (the build user's profile) is checked

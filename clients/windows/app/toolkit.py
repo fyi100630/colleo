@@ -11,6 +11,8 @@ import time
 import traceback
 from collections import namedtuple
 
+import shared
+
 Rect = namedtuple("Rect", "x y width height")
 MARGIN = 48  # around a framed window, for the shadow its page draws
 
@@ -268,8 +270,6 @@ class Floating(View):
     wanted = False
 
     def __init__(self, ui, page, part, size, focusable=False, through=False):
-        import shared
-
         super().__init__(ui, "float", page, part, ui.say(shared.TITLES.get(part, "Colleo")), Rect(0, 0, *size), through)
 
     @property

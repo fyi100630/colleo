@@ -147,6 +147,8 @@ def locked(
         web = browser.port(Path(home or Path.home()) / ".colleo" / "browser")
         return lock_linux.argv(argv, copy, tmp, socket, home, _STATE, steering, _SECRET, tools, web)
     more = only_tools(tools, home) if tools else ""
+    if sys.platform == "win32":
+        raise LockUnavailable("Colleagues are not available on Windows yet.")
     if sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK):
         raise LockUnavailable(
             "colleagues need macOS or Linux: this computer has no sandbox to keep them in their own copy"

@@ -33,6 +33,8 @@ def why_not() -> str:
     """Why this computer cannot run rooms, or ""."""
     if sys.platform == "linux":
         return podman.why_not()
+    if sys.platform == "win32":
+        return "Sandboxes are not available on Windows yet."
     if sys.platform != "darwin" or platform.machine() != "arm64":
         return "Sandboxes need a Mac with Apple silicon."
     if int(platform.mac_ver()[0].partition(".")[0] or 0) < 26:
