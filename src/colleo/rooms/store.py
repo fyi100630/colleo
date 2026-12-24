@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import CLOSED, LEVELS, LOCAL, disks, home, podman
+from . import CLOSED, LEVELS, LOCAL, disks, home, podman, wsl
 from .door import USUAL, Door, at_home, host_of
 from .engine import Machine, RoomError
 
@@ -62,7 +62,12 @@ class Room:
 
 def machine_limits() -> tuple[int, int]:
     """The cores of this computer, and the memory in MB rooms may take together: half of it."""
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+    if sys.platform == "win32":
+        from ..browser import windows
+
+        memory = windows.memory()[0] >> 20  # WSL gives its Linux half of it, too
+    else:
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
     return os.cpu_count() or 2, memory // 2
 
 
@@ -157,7 +162,7 @@ class Rooms:
 
     def disk_used(self, room: Room) -> int:
         """Bytes really taken: the disk of a room is mostly holes."""
-        if sys.platform == "linux" and room.kind != VM:
+        if sys.platform in ("linux", "win32") and room.kind != VM:
             return podman.used(self._dir(room.id))
         try:
             return self.disk(room).stat().st_blocks * 512
@@ -256,7 +261,7 @@ class Rooms:
                 about["doorProgram"] = files["door"]  # it also does the work there
             if room.level != LOCAL:
                 # Short, because the path of a unix socket must be.
-                folder = Path(tempfile.mkdtemp(prefix="colleo-door-", dir="/tmp"))
+                folder = Path(tempfile.mkdtemp(prefix="colleo-door-", dir=None if sys.platform == "win32" else "/tmp"))
 
                 async def ask(host):
                     if self.asks is None or not await self.asks(room, host):
@@ -305,9 +310,10 @@ class Rooms:
 
     async def delete(self, room: Room) -> None:
         await self.off(room)
-        if sys.platform == "linux":
+        if sys.platform in ("linux", "win32"):
+            keeper = wsl if sys.platform == "win32" else podman
             try:
-                await asyncio.to_thread(podman.forget, self.root, room.id)
+                await asyncio.to_thread(keeper.forget, self.root, room.id)
             except OSError as exc:
                 raise RoomError(str(exc)) from None
         shutil.rmtree(self._dir(room.id), ignore_errors=True)

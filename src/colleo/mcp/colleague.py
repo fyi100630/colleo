@@ -5,16 +5,17 @@ socket. The token says which colleague calls; it is valid for this run of the
 team only. Nothing here can click, type or answer a question by itself.
 """
 
-import asyncio
 import json
 import os
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
+from .. import channel
+
 
 async def call(name: str, **args):
-    reader, writer = await asyncio.open_unix_connection(os.environ["COLLEAGUE_SOCKET"], limit=16 << 20)
+    reader, writer = await channel.connect(os.environ["COLLEAGUE_SOCKET"], limit=16 << 20)
     try:
         writer.write(json.dumps({"token": os.environ["COLLEAGUE_TOKEN"], "tool": name, "args": args}).encode() + b"\n")
         await writer.drain()

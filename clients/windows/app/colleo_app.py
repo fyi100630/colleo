@@ -139,7 +139,7 @@ class UpdatePort:
 
 
 class Ui(shared.Shared):
-    no_team = "Colleagues are not available on Windows yet."
+    no_team = "Colleagues are not available here."
 
     def __init__(self, shell, loop):
         self.shell, self.loop = shell, loop

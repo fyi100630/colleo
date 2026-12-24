@@ -162,6 +162,8 @@ def set_up(cli, folder):
     return ""
 
 
+os.environ.setdefault("COLLEO_WEBKIT", os.environ.get("COLLEO_APP_EXE") or "")  # Colleo Browser is the same program
+
 plans.SignIn, plans.setup_script, plans.set_up = SignIn, setup_script, set_up
 
 

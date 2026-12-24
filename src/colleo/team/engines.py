@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..ends import HARD, end
 from ..redact import redact
 
 LINE_LIMIT = 32 << 20  # one JSON line can hold a whole file
@@ -156,9 +157,9 @@ class Engine:
     async def close(self) -> None:
         p, self.p = self.p, None
         if p is not None:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
+            for sig in (signal.SIGTERM, HARD):
                 try:
-                    os.killpg(p.pid, sig)
+                    end(p, sig)
                 except (ProcessLookupError, PermissionError):
                     break
                 try:
@@ -229,7 +230,7 @@ class ClaudeCode(Engine):
     @staticmethod
     def _doing(part) -> str:
         name, a = part.get("name", ""), part.get("input") or {}
-        if name == "Bash":
+        if name in ("Bash", "PowerShell"):
             return _short(a.get("description") or f"Running {a.get('command')}")
         if name in ("Edit", "Write", "NotebookEdit"):
             return f"Editing {_file(a.get('file_path') or a.get('notebook_path'))}"

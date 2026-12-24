@@ -6,6 +6,7 @@ import ctypes
 import os
 import sys
 from ctypes import wintypes
+from pathlib import Path
 
 HERE = sys.platform == "win32"
 SHELL_CLASSES = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
@@ -161,6 +162,43 @@ class CREDENTIALW(ctypes.Structure):
     ]  # fmt: skip
 
 
+# Any program of the user's can ask the Credential Manager, a colleague inside its
+# lock perhaps too. So what lies there is sealed once more, with a file no
+# colleague can read (src/colleo/team/lock_windows.py, SECRET).
+SEALED = b"ff1:"
+
+
+def seal_file():
+    return Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "Colleo" / "seal"
+
+
+def _seal(make=False):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    file = seal_file()
+    if make and not file.is_file():
+        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+            f.write(AESGCM.generate_key(256))
+    return AESGCM(file.read_bytes())
+
+
+def seal(name, key):
+    nonce = os.urandom(12)
+    return SEALED + nonce + _seal(make=True).encrypt(nonce, key.encode(), name.encode())
+
+
+def unseal(name, data):
+    """The key, or None when it is another computer's or somebody changed it."""
+    if not data.startswith(SEALED):
+        return data.decode("utf-8", "replace") or None  # as another program put it there
+    data = data[len(SEALED) :]
+    try:
+        return _seal().decrypt(data[:12], data[12:], name.encode()).decode()
+    except Exception:  # noqa: BLE001 - the library's own for a wrong seal, or no file
+        return None
+
+
 def read_key(name):
     """The saved key, or None."""
     if not HERE:
@@ -170,14 +208,14 @@ def read_key(name):
         return None
     try:
         c = found.contents
-        return ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize).decode("utf-8", "replace") or None
+        return unseal(name, ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize))
     finally:
         advapi32.CredFree(found)
 
 
 def save_key(name, key):
     """Raises OSError when Windows does not keep it."""
-    data = key.encode()
+    data = seal(name, key)
     blob = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
     c = CREDENTIALW(
         Type=CRED_TYPE_GENERIC, TargetName=f"Colleo/{name}", CredentialBlobSize=len(data), CredentialBlob=blob,

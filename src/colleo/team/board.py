@@ -48,7 +48,7 @@ def keep(path: str | Path, to: Path, inside: tuple[Path, ...] | None = None) -> 
         path = inside[0] / path
     kind = kind_of(path.name)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         raise TeamError(f"there is no file {path.name}") from None
     with os.fdopen(fd, "rb") as src:

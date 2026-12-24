@@ -20,6 +20,8 @@ import json
 import os
 from pathlib import Path
 
+from . import windows
+
 OWN, ARDIA, OFF = "own", "ardia", "off"
 CHROMIUM, WEBKIT = "chromium", "webkit"
 
@@ -55,6 +57,8 @@ def port(root: Path | None = None) -> int | None:
 
 def core(root: Path | None = None) -> str:
     """The engine of Colleo's own browser a helper starts in."""
+    if windows.ONE:
+        return WEBKIT
     return WEBKIT if settings(root).get("core") == WEBKIT else CHROMIUM
 
 
@@ -74,6 +78,8 @@ def chosen(root: Path | None = None) -> str:
 
     which = settings(root).get("use", OWN)
     if which == OWN and core(root) == WEBKIT:
+        if windows.ONE and not settings(root).get("installed"):
+            return OFF  # nobody asked for it yet
         return OWN if webkit_program() else OFF
     if which == OFF or not ready(kit_only=which == ARDIA, root=root):
         return OFF

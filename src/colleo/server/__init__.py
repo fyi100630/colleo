@@ -111,8 +111,8 @@ class Hub:
 
     @property
     def team(self):
-        """The virtual colleagues, for the app that started this brain, on macOS and Linux."""
-        here = sys.platform in ("darwin", "linux")
+        """The virtual colleagues, for the app that started this brain."""
+        here = sys.platform in ("darwin", "linux", "win32")
         if self._team is None and self.owner_only and here and getattr(self.cfg, "data_dir", ""):
             from .team import TeamHub
 

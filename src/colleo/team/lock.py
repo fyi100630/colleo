@@ -3,12 +3,13 @@
 The coding agents each have their own idea of what needs a question (AGY ran a
 command that wrote outside its folder without asking), so none of them is
 relied on. The agent and everything it starts run under one macOS sandbox
-profile, or the same rules on Linux (`lock_linux.py`). What it needs outside goes through Colleo, which asks the user and
+profile, or the same rules on Linux (`lock_linux.py`) and Windows (`lock_windows.py`). What it needs outside goes through Colleo, which asks the user and
 runs it itself. Without this lock no colleague starts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sys
@@ -56,6 +57,39 @@ _SECRET = (
     "Library/WebKit/ai.colleo.app.webkit",
     "Library/HTTPStorages/ai.colleo.app.webkit",
 )
+
+
+def why_not() -> str:
+    """On Windows the lock is tried first: why it does not hold here, or ""."""
+    if sys.platform != "win32":
+        return ""
+    from . import lock_windows
+
+    return lock_windows.missing()
+
+
+async def ready() -> None:
+    """So that the first colleague does not wait for the try."""
+    if sys.platform == "win32":
+        await asyncio.to_thread(why_not)
+
+
+def shell(command: str) -> list[str]:
+    """A command with nobody's own settings."""
+    if sys.platform == "win32":
+        from . import lock_windows
+
+        return lock_windows.shell(command)
+    return [*BARE, command]
+
+
+def users_shell(command: str) -> list[str]:
+    """The same as the user would run it."""
+    if sys.platform == "win32":
+        from . import lock_windows
+
+        return lock_windows.shell(command, own_settings=True)
+    return [SHELL, "-lc", command]
 
 
 class LockUnavailable(RuntimeError):
@@ -146,12 +180,16 @@ def locked(
         steering = (_STEERING_FILES, _STEERING_DIRS)
         web = browser.port(Path(home or Path.home()) / ".colleo" / "browser")
         return lock_linux.argv(argv, copy, tmp, socket, home, _STATE, steering, _SECRET, tools, web)
-    more = only_tools(tools, home) if tools else ""
     if sys.platform == "win32":
-        raise LockUnavailable("Colleagues are not available on Windows yet.")
+        from . import lock_windows
+
+        home = Path(os.path.realpath(home or Path.home()))
+        steering = (_STEERING_FILES, _STEERING_DIRS)
+        return lock_windows.argv(argv, copy, tmp, socket, home, _STATE, steering, _SECRET, tools=tools)
+    more = only_tools(tools, home) if tools else ""
     if sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK):
         raise LockUnavailable(
-            "colleagues need macOS or Linux: this computer has no sandbox to keep them in their own copy"
+            "colleagues need macOS, Linux or Windows: this computer has no sandbox to keep them in their own copy"
         )
     return [SANDBOX, "-p", "\n".join(filter(None, [profile(copy, tmp, socket, home), more])), *argv]
 
@@ -171,5 +209,7 @@ def child_env(tmp: Path, extra: dict[str, str] | None = None, env: dict[str, str
     for i, (key, value) in enumerate(pairs):
         out[f"GIT_CONFIG_KEY_{i}"], out[f"GIT_CONFIG_VALUE_{i}"] = key, value
     out.update(GIT_TERMINAL_PROMPT="0", TMPDIR=str(tmp), CLAUDE_CODE_TMPDIR=str(tmp))
+    if sys.platform == "win32":  # the Bash of Git for Windows cannot run inside the lock
+        out.update(TEMP=str(tmp), TMP=str(tmp), CLAUDE_CODE_USE_POWERSHELL_TOOL="1")
     out.update(extra or {})
     return out

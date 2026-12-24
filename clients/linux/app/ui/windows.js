@@ -250,7 +250,7 @@ function browserCard() {
   const s = S.browser, loading = typeof s.work === "number";
   lookAtBrowser();
   const line_ = !s.supported ? T("Not available for this computer yet.") : loading ? T("Downloading. You can go on meanwhile.") : s.work === "changing" ? T("Changing the engine. Your sign-ins move along.")
-    : s.ready ? T(s.update ? "A newer version is ready to install." : "Installed. Your team uses it for websites.") : s.size_mb ? T("Recommended. About {0} MB, from Ardia and Colleo.", s.size_mb) : T("Recommended. Downloaded once.");
+    : s.ready ? T(s.update ? "A newer version is ready to install." : "Installed. Your team uses it for websites.") : s.one ? T("Recommended. It came with Colleo, so nothing is downloaded.") : s.size_mb ? T("Recommended. About {0} MB, from Ardia and Colleo.", s.size_mb) : T("Recommended. Downloaded once.");
   return h("div.cardbox.webcard", h("div", h("i.webmark", { "aria-hidden": "true" }, sym("globe", 17, "semibold")), h("span", h("b", T("Colleo Browser")), h("small", line_)),
     loading ? h("button.quiet", { onclick: () => web("cancel"), title: T("Stops the download") }, T("Cancel")) : !s.supported ? null : s.ready && !s.update ? tag(true, "Ready")
       : btn(s.update ? "Update" : "Install", () => web("install"), "go", { disabled: !webIdle(), title: T("Downloads the browser your team uses for websites") })),
@@ -265,7 +265,7 @@ function transfer() {
   const s = S.browser, picked = keep("webPicked", []), end = () => { delete own.webPicked; delete own.websearch; web("end"); };
   const quit = (title) => h("button.quiet", { onclick: end }, T(title));
   if (s.copied) return [h("b.done_", sym("checkmark.circle.fill", 13, "semibold"), T("Done")), h("p", T("Copied: {0}. A few websites may still ask you to sign in again.", s.copied.join(", "))), btn("Close", end)];
-  if (!s.source) return [h("b", T(s.sources.length ? "Copy from which browser?" : "No browser was found that Colleo can copy from. Firefox is not supported.")),
+  if (!s.source) return [h("b", T(s.sources.length ? "Copy from which browser?" : s.one ? "No browser was found that Colleo can copy from. Chrome, Edge and Firefox keep other programs out." : "No browser was found that Colleo can copy from. Firefox is not supported.")),
     s.sources.map((x) => h("button.sourceline", { disabled: !webIdle(), onclick: () => { own.webPicked = []; web("look", { id: x.id }); } }, x.name, sym("chevron.right", 13))), quit("Cancel")];
   const find = (own.websearch || "").toLowerCase(), shown_ = s.sites.filter((x) => x.toLowerCase().includes(find));
   return [h("b", T("Which websites may your team use as you?")), h("p", T("Choose only what a task needs. Better leave out your bank and your main email.")),
@@ -282,16 +282,16 @@ function browserPane() {
   const open_ = s.ready && s.use === "own" && !s.sources;
   return [browserCard(), s.sources ? sect("Copy sign-ins", h("div.cardbox.transfer", transfer())) : null,
     s.supported && !s.sources ? sect("Which browser your team uses", card(use("own", "Colleo Browser", "Its own browser in the background, apart from yours.", s.ready),
-      use("ardia", "My Ardia", "Works in the Ardia browser you use, with your sign-ins there. Allow the ardia command in Ardia's settings first.", true), use("off", "None", "Websites are used on your screen, like any other app.", true))) : null,
+      s.one ? null : use("ardia", "My Ardia", "Works in the Ardia browser you use, with your sign-ins there. Allow the ardia command in Ardia's settings first.", true), use("off", "None", "Websites are used on your screen, like any other app.", true))) : null,
     open_ && s.webkit ? sect("Engine", card(choice(auto, "Automatic", T("Your team picks the engine for each website and keeps your sign-ins in both."), true, () => web("core", { core: "auto" })),
       choice(!auto && s.core !== "webkit", "Chromium", T("Works with the most websites.") + (s.chromium ? "" : " " + T("About {0} MB to download.", s.size_mb)), true, () => web("core", { core: "chromium" })),
       choice(!auto && s.core === "webkit", "WebKit", T("Already on this Mac, and uses much less memory. A few websites may behave differently."), true, () => web("core", { core: "webkit" }))),
       text_("Your sign-ins move along when you change the engine. Pages rest while nobody uses them, to save memory and battery.")) : null,
     open_ ? sect("Websites you are signed in to", card(s.window ? line("Close the window when you have finished, so your team can go on.", null, button("Done", () => web("hide"), "go"))
       : [line("Sign in yourself, in a window nobody else can see or steer", null, button("Sign in…", () => web("sign-in"))),
-        line("Import from another browser: bookmarks, history, passwords and sign-ins", null, button("Import…", () => web("import"))),
+        s.one ? null : line("Import from another browser: bookmarks, history, passwords and sign-ins", null, button("Import…", () => web("import"))),
         line("Copy single sign-ins from your browser", null, button("Choose…", () => { own.webPicked = []; web("transfer"); }))]),
-      s.window ? text_("To import, choose Import from Another Browser in Ardia's menu while the window is in front.") : null,
+      s.window && !s.one ? text_("To import, choose Import from Another Browser in Ardia's menu while the window is in front.") : null,
       s.copied ? text_("Copied: {0}. A few websites may still ask you to sign in again.", s.copied.join(", ")) : null,
       text_("Your team can use every website you are signed in to here. Sign-ins stay in a private folder on this Mac, not in the keyring. Encrypt your disk so nobody can read them from it.")) : null,
     open_ ? more("browser", card(line("Forget all sign-ins", null, button(own.webForget ? "Forget now" : "Forget…", () => { if (own.webForget) web("forget"); own.webForget = !own.webForget; again(); })),

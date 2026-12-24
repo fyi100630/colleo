@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .. import channel
 from . import CLOSED, LOCAL
 
 # Where the usual tools fetch programs from. Nothing can be posted there without an account.
@@ -81,7 +82,7 @@ class Door:
         self.path.unlink(missing_ok=True)
         before = os.umask(0o177)
         try:
-            self._server = await asyncio.start_unix_server(self._one, str(self.path), limit=MAX_HEAD)
+            self._server = await channel.serve(self._one, self.path, limit=MAX_HEAD)
         finally:
             os.umask(before)
 

@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from . import home, podman
+from . import home, podman, wsl
 
 FREE_GB = 6
 ENGINE, KERNEL = "engine", "kernel"
@@ -34,7 +34,7 @@ def why_not() -> str:
     if sys.platform == "linux":
         return podman.why_not()
     if sys.platform == "win32":
-        return "Sandboxes are not available on Windows yet."
+        return wsl.why_not()
     if sys.platform != "darwin" or platform.machine() != "arm64":
         return "Sandboxes need a Mac with Apple silicon."
     if int(platform.mac_ver()[0].partition(".")[0] or 0) < 26:
@@ -52,6 +52,8 @@ def files(root: Path | None = None) -> dict | None:
     """Where the parts are, or None when one is missing."""
     if sys.platform == "linux":
         return podman.files(root or home())
+    if sys.platform == "win32":
+        return wsl.files(root or home())
     p = pins()
     engine = Path(os.environ["COLLEO_ROOM_ENGINE"]) if "COLLEO_ROOM_ENGINE" in os.environ else folder(ENGINE, root)
     kernel = Path(os.environ["COLLEO_ROOM_KERNEL"]) if "COLLEO_ROOM_KERNEL" in os.environ else folder(KERNEL, root)
@@ -64,6 +66,8 @@ def files(root: Path | None = None) -> dict | None:
 def to_download(root: Path | None = None) -> int:
     if sys.platform == "linux":
         return 0 if podman.files(root or home()) else FIRST_IMAGE
+    if sys.platform == "win32":
+        return 0 if wsl.files(root or home()) else wsl.pin(pins())["size"] + wsl.APT_SIZE + FIRST_IMAGE
     return sum(pins()[p]["size"] for p in (ENGINE, KERNEL) if not folder(p, root).is_dir())
 
 
@@ -78,11 +82,15 @@ def install(progress: Callable[[float], None] = lambda _: None, root: Path | Non
     root.chmod(0o700)
     if shutil.disk_usage(root).free < FREE_GB << 30:
         raise InstallError(f"Sandboxes need {FREE_GB} GB of free disk space.")
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "win32"):
         from .store import IMAGE
 
         try:
+            if sys.platform == "win32":
+                return wsl.install(root, IMAGE, pins(), _fetch, progress)
             return podman.install(root, IMAGE, progress)
+        except Stopped as exc:
+            raise InstallError(str(exc)) from exc
         except OSError as exc:
             raise InstallError(str(exc)) from exc
     todo = [p for p in (ENGINE, KERNEL) if not folder(p, root).is_dir()]
@@ -130,6 +138,8 @@ def remove(root: Path | None = None) -> None:
     root = root or home()
     if sys.platform == "linux":
         return podman.remove(root)
+    if sys.platform == "win32":
+        return wsl.remove(root)
     for part in (ENGINE, KERNEL):
         for old in root.glob(f"{part}-*"):
             shutil.rmtree(old, ignore_errors=True)

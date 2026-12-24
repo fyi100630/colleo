@@ -19,7 +19,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from . import CHROMIUM, OWN, WEBKIT, home, save_settings, settings
+from . import CHROMIUM, OWN, WEBKIT, home, save_settings, settings, windows
 
 KIT, ENGINE = "kit", "engine"
 TRIES, PAUSE_S = 6, 1.0  # of a download that brings nothing more
@@ -52,6 +52,8 @@ def packaged_kit() -> Path | None:
 
 
 def supported() -> bool:
+    if windows.ONE:
+        return webkit_program() is not None
     return (pin(KIT) is not None or packaged_kit() is not None) and pin(ENGINE) is not None
 
 
@@ -69,8 +71,6 @@ def program(part: str, root: Path | None = None) -> Path | None:
 
 def webkit_program() -> Path | None:
     """Colleo's WebKit browser. It comes with the app, which says where."""
-    if sys.platform not in ("darwin", "linux"):
-        return None
     p = Path(os.environ.get("COLLEO_WEBKIT") or "/nonexistent")
     return p if p.is_file() and os.access(p, os.X_OK) else None
 
@@ -228,6 +228,8 @@ def _cookies_of_before(root: Path) -> None:
 
 def to_download() -> int:
     """Bytes a first install would fetch."""
+    if windows.ONE:
+        return 0
     parts = [p for p in ((KIT,) if _have() else (KIT, ENGINE)) if p != KIT or packaged_kit() is None]
     return sum((pin(p) or {}).get("size", 0) for p in parts)
 
@@ -241,6 +243,12 @@ def _free_port() -> int:
 def install(progress: Callable[[float], None] = lambda _: None, kit_only: bool = False, root: Path | None = None):
     """Both parts, or only the framework for a user who picks their own Ardia."""
     root = root or home()
+    if windows.ONE:  # it came with Colleo: only a folder of its own is made
+        if webkit_program() is None or kit_only:
+            raise InstallError("The browser is not available for this computer yet.")
+        save_settings(root, installed=True, use=OWN)
+        progress(1.0)
+        return
     fresh = not kit_only and not (root / "data").exists()
     if program(KIT, root) is None or (pin(ENGINE) is None and not kit_only):
         raise InstallError("The browser is not available for this computer yet.")

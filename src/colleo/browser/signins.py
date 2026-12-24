@@ -10,8 +10,10 @@ command line or the internet. Nothing in the other browser changes.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -21,7 +23,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import CHROMIUM, WEBKIT, bridge
+from . import CHROMIUM, WEBKIT, bridge, windows
 from .engine import Engine
 
 # Folder in Application Support, and the name of its key in the Keychain.
@@ -56,7 +58,16 @@ SOURCES_LINUX = {
         "chromium",
     ),
 }  # fmt: skip
+# On Windows: the folder in the user's local (or roaming) application data. Chrome
+# and Edge seal their cookies for themselves alone, so they are not here.
+SOURCES_WINDOWS = {
+    "brave": ("Brave", "LOCALAPPDATA", "BraveSoftware/Brave-Browser/User Data"),
+    "vivaldi": ("Vivaldi", "LOCALAPPDATA", "Vivaldi/User Data"),
+    "opera": ("Opera", "APPDATA", "Opera Software/Opera Stable"),
+    "chromium": ("Chromium", "LOCALAPPDATA", "Chromium/User Data"),
+}
 MAX_SITES = 300
+WINDOWS = sys.platform == "win32"
 LINUX = sys.platform == "linux"
 _EPOCH = 11_644_473_600  # Chromium counts from 1601
 _SAME_SITE = {0: "None", 1: "Lax", 2: "Strict"}
@@ -78,6 +89,12 @@ def _places() -> list[tuple[str, str, Path, str]]:
             (key if i == 0 else f"{key}-{i}", name, Path.home() / folder, service)
             for key, (name, folders, service) in SOURCES_LINUX.items()
             for i, folder in enumerate(folders)
+        ]
+    if WINDOWS:
+        return [
+            (key, name, base / folder, str(base / folder))
+            for key, (name, where, folder) in SOURCES_WINDOWS.items()
+            if (base := Path(os.environ.get(where) or "/nonexistent"))
         ]
     return [(key, name, support() / folder, service) for key, (name, folder, service) in SOURCES.items()]
 
@@ -156,6 +173,15 @@ def sites(source: str) -> list[dict]:
 
 def _key(service: str) -> bytes:
     """macOS shows its own question here, naming the key."""
+    if WINDOWS:  # beside the profiles, sealed for this user
+        try:
+            state = json.loads((Path(service) / "Local State").read_text(encoding="utf-8"))
+            sealed = base64.b64decode(state["os_crypt"]["encrypted_key"]).removeprefix(b"DPAPI")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise SignInError("The sign-ins of that browser could not be read.") from exc
+        if not (key := windows.unseal(sealed)):
+            raise SignInError("The sign-ins of that browser could not be read.")
+        return key
     if LINUX:
         return _derive(_from_keyring(service))
     p = subprocess.run(
@@ -202,6 +228,8 @@ def _open(value: bytes, key: bytes, host: str, version: int) -> str | None:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives.padding import PKCS7
 
+    if WINDOWS:
+        return _open_windows(value, key, host, version)
     if LINUX and value[:3] == b"v10":
         key = _derive(b"peanuts")  # sealed for a computer without a keyring
     elif value[:3] != (b"v11" if LINUX else b"v10"):
@@ -217,6 +245,23 @@ def _open(value: bytes, key: bytes, host: str, version: int) -> str | None:
         return plain.decode()
     except (ValueError, UnicodeDecodeError):
         return None
+
+
+def _open_windows(value: bytes, key: bytes, host: str, version: int) -> str | None:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if value[:3] != b"v10":  # v20 is for that browser alone
+        return None
+    try:
+        plain = AESGCM(key).decrypt(value[3:15], value[15:], None)
+    except (InvalidTag, ValueError):
+        return None
+    if version >= 24:
+        if plain[:32] != hashlib.sha256(host.encode()).digest():
+            return None
+        plain = plain[32:]
+    return plain.decode("utf-8", "replace")
 
 
 def read(source: str, wanted: list[str], key=None) -> list[dict]:

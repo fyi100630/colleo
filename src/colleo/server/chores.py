@@ -22,7 +22,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from .. import browser
+from .. import browser, channel
 from ..brain.loop import RunResult
 from ..brain.prompt import _language_hint
 from ..clock import ActionTiming
@@ -129,9 +129,11 @@ class Chores:
         name = engines.ENGINES[which].name
         if which == "claude" and not claude_allowed():
             return f"{name} for chores is off. Turn it on in Settings > Model & Voice > More options."
-        here = {"darwin": "macos", "linux": "linux"}.get(sys.platform)
+        here = {"darwin": "macos", "linux": "linux", "win32": "windows"}.get(sys.platform)
         if resolve_platform(self.s.platform) != here:
-            return f"{name} can do chores only on a Mac or with Linux."
+            return f"{name} can do chores only on this computer."
+        if sys.platform == "win32" and (why := lock.why_not()):
+            return why
         return "" if self.find(which) else f"{name} is not installed on this Mac."
 
     # ---------------------------------------------------------- the program
@@ -161,7 +163,7 @@ class Chores:
             self.dir = Path(tempfile.mkdtemp(prefix="cc-", dir="/private/tmp" if sys.platform == "darwin" else None))
             for name in ("empty", "tmp"):
                 (self.dir / name).mkdir()
-            self.server = await asyncio.start_unix_server(self._call, self.dir / "t", limit=1 << 20)
+            self.server = await channel.serve(self._call, self.dir / "t", limit=1 << 20)
         exe, tmp, sock = self.find(which), self.dir / "tmp", self.dir / "t"
         if exe is None:
             raise engines.EngineError(f"{engines.ENGINES[which].name} is not installed on this Mac")

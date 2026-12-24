@@ -9,7 +9,9 @@ merges it only after the user said yes.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,9 +31,22 @@ class Changes:
     commit: str = ""  # exactly what was shown; only this is merged
 
 
+def _git() -> str:
+    if sys.platform != "win32":
+        return "/usr/bin/git"
+    from ..providers import chatgpt
+
+    usual = [os.path.join(os.environ.get(k) or "", "Git", "cmd") for k in ("ProgramFiles", "ProgramW6432")]
+    usual.append(os.path.join(os.environ.get("LOCALAPPDATA") or "", "Programs", "Git", "cmd"))
+    found = (chatgpt.find_in(d, "git") for d in [*usual, *chatgpt._path_dirs(os.environ)] if os.path.isabs(d))
+    if (exe := next(filter(None, found), None)) is None:
+        raise CopyError("Colleagues need Git for Windows, from git-scm.com. Install it, then try again")
+    return exe
+
+
 async def git(folder: Path, *args: str, check=True) -> str:
     p = await asyncio.create_subprocess_exec(
-        "/usr/bin/git",
+        _git(),
         "-c",
         "core.hooksPath=/dev/null",
         "-c",

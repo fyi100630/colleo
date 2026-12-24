@@ -159,3 +159,39 @@ class Stage:
     def busy(self) -> bool:
         """The user's hand is on the page."""
         return time.monotonic() - self.touched < IDLE_S
+
+
+class OwnStage(Stage):
+    """The same with Colleo's own browser on Windows, over the channel its
+    steps take: that browser has no port another program could steer it by."""
+
+    def __init__(self, engine, session: str, target: Callable[[], Awaitable[str | None]]):
+        super().__init__(lambda: None, target)
+        self.engine, self.session = engine, session
+
+    async def _run(self) -> None:
+        self.at = await self.target()
+        if self.at is None:
+            return
+        writer = None
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            reader, writer = await self.engine.channel()
+            try:
+                writer.write(json.dumps({"live": self.session}).encode() + b"\n")
+                self.ws, self.s = writer, "live"
+                while line := await reader.readline():
+                    p = json.loads(line)
+                    self.size = p["width"], p["height"]
+                    self.last = self.view() | {"jpeg": p["jpeg"]}
+                    if self.send:
+                        await self.send(self.last)
+                    writer.write(b'{"next": true}\n')  # the next picture comes only after this
+                    await writer.drain()
+            finally:
+                self.ws = None
+                writer.close()
+
+    async def _ask(self, method: str, session: str | None, **params) -> int:
+        self.ws.write(json.dumps({"method": method, "params": params}).encode() + b"\n")
+        await self.ws.drain()
+        return 0

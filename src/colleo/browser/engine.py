@@ -11,7 +11,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -20,12 +19,13 @@ import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import WEBKIT, core, home, linux, port, save_settings, settings
+from .. import channel
+from . import WEBKIT, core, home, linux, port, save_settings, settings, windows
 from .install import ENGINE, KIT, program, webkit_program
 
 try:
     import fcntl
-except ImportError:  # Windows: the plugin is not offered there yet, but the brain loads this file
+except ImportError:  # Windows
     fcntl = None
 
 HIDDEN, SHOWN, SIGN_IN, IMPORT = "hidden", "shown", "sign-in", "import"
@@ -77,6 +77,8 @@ class Engine:
         pid = s.get("pid")
         if not isinstance(pid, int):
             return None
+        if sys.platform == "win32":  # a number is used again: the same program, started at the same moment
+            return s if s.get("born") and s["born"] == windows.born(pid, webkit_program()) else None
         out = subprocess.run(
             ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
         ).stdout
@@ -88,19 +90,18 @@ class Engine:
     def _lock(self):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.root / "engine.lock").open("w") as f:
+            if fcntl is None:
+                with windows.locked(f):
+                    yield
+                return
             fcntl.flock(f, fcntl.LOCK_EX)
             yield
 
     def address(self) -> str | None:
         """The browser's own socket when it answers, else None."""
         if self.core == WEBKIT:
-            path = str(self.root / "webkit.sock")
-            try:
-                with socket.socket(socket.AF_UNIX) as s:
-                    s.connect(path)
-                return path
-            except OSError:
-                return None
+            path = self.root / "webkit.sock"
+            return str(path) if channel.answers(path) else None
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port(self.root)}/json/version", timeout=1) as r:
                 return json.loads(r.read())["webSocketDebuggerUrl"]
@@ -187,12 +188,13 @@ class Engine:
             store = str(uuid.uuid4()).upper()
             save_settings(self.root, store=store)
         (self.root / "webkit.sock").unlink(missing_ok=True)
-        return [str(exe), "--folder", str(self.root), "--store", store, "--how", how, *urls]
+        own = ["--light-browser"] if windows.ONE else []  # there it is Colleo itself, started another way
+        return [str(exe), *own, "--folder", str(self.root), "--store", store, "--how", how, *urls]
 
     def forget_webkit(self) -> None:
         """WebKit keeps its files in the user's Library, under a number."""
         store, exe = settings(self.root).get("store"), webkit_program()
-        if sys.platform == "linux":  # there they are beside the rest
+        if sys.platform == "linux" or windows.ONE:  # there they are beside the rest
             shutil.rmtree(self.root / "webkit", ignore_errors=True)
         elif store and exe:
             subprocess.run(
@@ -230,6 +232,8 @@ class Engine:
         env = {
             k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "DISPLAY")
         } | more
+        if windows.ONE:
+            env |= windows.environment()
         screen = None
         if sys.platform == "linux":
             env |= linux.session()
@@ -243,16 +247,25 @@ class Engine:
             pid, ended = self._open(argv, more, end), lambda: self.running() is None
         else:
             with (self.root / "engine.log").open("w") as log:
-                proc = subprocess.Popen(
-                    argv,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    env=env,
-                    start_new_session=True,
-                )
+                given = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": log,
+                    "stderr": log,
+                    "env": env,
+                    "start_new_session": True,
+                }
+                # On Windows what starts it ends with all it started, and this goes on.
+                apart = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+                try:
+                    proc = subprocess.Popen(argv, creationflags=apart, **given)
+                except PermissionError:
+                    if not apart:
+                        raise
+                    proc = subprocess.Popen(argv, **given)
             pid, ended = proc.pid, lambda: proc.poll() is not None
         on = {"screen": screen.proc.pid} if screen is not None else {}
+        if sys.platform == "win32":
+            on["born"] = windows.born(pid, webkit_program())
         self._file.write_text(json.dumps({"pid": pid, "how": how, "core": self.core} | on), encoding="utf-8")
         while how not in PRIVATE and not ready(pid):
             if ended() or time.monotonic() > end:
@@ -286,17 +299,24 @@ class Engine:
             pid = s["pid"]
             if s.get("how") not in PRIVATE and s.get("core") != WEBKIT and self.core != WEBKIT:
                 self._session(put=False)
-            for sig, wait in ((signal.SIGTERM, 6), (signal.SIGKILL, 2)):  # the first one saves the sign-ins
+            kill = getattr(signal, "SIGKILL", signal.SIGTERM)
+            for sig, wait in ((signal.SIGTERM, 6), (kill, 2)):  # the first one saves the sign-ins
                 try:
-                    os.kill(pid, sig)
+                    if sys.platform == "win32" and wait == 6:  # there no signal asks a program to end
+                        asyncio.run(self.ask(limit=5, leave=True))
+                    else:
+                        os.kill(pid, sig)
                 except ProcessLookupError:
                     break
+                except (OSError, ValueError, TimeoutError, EngineBusy):
+                    if sys.platform != "win32":
+                        raise
+                    continue  # it does not answer, so it is ended
                 end = time.monotonic() + wait
                 while time.monotonic() < end and self.running() is not None:
-                    try:
-                        os.waitpid(pid, os.WNOHANG)
-                    except ChildProcessError:
-                        pass
+                    if sys.platform != "win32":
+                        with suppress(ChildProcessError):
+                            os.waitpid(pid, os.WNOHANG)
                     time.sleep(0.05)
                 if self.running() is None:
                     break
@@ -317,7 +337,7 @@ class Engine:
                 continue
             if not isinstance(pid, int):
                 continue
-            for sig in (signal.SIGTERM, signal.SIGKILL):
+            for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
                 if not self._is(pid, mine):
                     break
                 with suppress(ProcessLookupError):
@@ -366,9 +386,12 @@ class Engine:
     async def stop(self) -> None:
         await asyncio.to_thread(self.stop_now)
 
+    async def channel(self):
+        return await channel.connect(self.root / "webkit.sock", limit=1 << 27)
+
     async def ask(self, limit: float = 60, **request) -> dict:
         """One request to the WebKit browser, and its answer."""
-        reader, writer = await asyncio.open_unix_connection(str(self.root / "webkit.sock"), limit=1 << 27)
+        reader, writer = await self.channel()
         try:
             writer.write(json.dumps(request).encode() + b"\n")
             async with asyncio.timeout(limit):

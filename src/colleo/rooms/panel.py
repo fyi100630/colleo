@@ -9,6 +9,7 @@ import json
 import os
 import sys
 
+from .. import channel
 from . import LEVELS, install
 from .store import SETTINGS, SIZES, Rooms, machine_limits, size
 from .tool import RoomTool
@@ -93,18 +94,21 @@ async def ask(step: dict) -> dict:
     """From another program: through the running Colleo, or here."""
     from ..server import socket_path
 
+    path, more = socket_path(int(os.getenv("COLLEO_PORT", "8765"))), {}
     try:
-        reader, writer = await asyncio.open_unix_connection(
-            socket_path(int(os.getenv("COLLEO_PORT", "8765"))), limit=16 << 20
-        )
-    except (FileNotFoundError, ConnectionRefusedError, AttributeError):
+        if sys.platform == "win32":
+            port, more["token"] = channel.read(path)
+            reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
+        else:
+            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+    except (FileNotFoundError, ConnectionRefusedError):
         rooms = Rooms(program=install.files)
         try:
             return await do(rooms, step)
         finally:
             await rooms.close()
     try:
-        writer.write(json.dumps({"op": "rooms", "step": step}).encode() + b"\n")
+        writer.write(json.dumps({"op": "rooms", "step": step} | more).encode() + b"\n")
         await writer.drain()
         value = json.loads(await reader.readline())
     finally:

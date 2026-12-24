@@ -4,6 +4,11 @@
 // in JSON lines, `do` in, `e` out. The pages are the ones of the Ubuntu app,
 // with no access to Node, to files or to the network.
 
+// Colleo Browser is the same program with a folder and windows of its own.
+if (process.argv.includes("--light-browser")) require("./browser").main();
+else colleo();
+
+function colleo() {
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const path = require("node:path");
@@ -368,3 +373,4 @@ app.whenReady().then(() => {
   nativeTheme.on("updated", () => say("theme", { dark: nativeTheme.shouldUseDarkColors, moves: animated() }));
   follow();
 });
+}

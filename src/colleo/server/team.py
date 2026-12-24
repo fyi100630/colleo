@@ -17,7 +17,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import sys
 import tempfile
 import time
@@ -25,12 +24,13 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
-from .. import accounts, browser, rooms
+from .. import accounts, browser, channel, rooms
 from .. import workplan as wp
 from ..browser.rules import Refused
 from ..browser.tool import Web, shared
 from ..rooms.tool import RoomTool
 from ..decide import Question, get_decider
+from ..ends import end
 from ..memory import MemoryRefused, UserMemory
 from ..phone.link import Phone
 from ..providers import chatgpt
@@ -573,11 +573,12 @@ class TeamHub:
         if self.server is None:
             # A short private folder: unix socket paths hold about 100 characters.
             self.sock_dir = tempfile.mkdtemp(prefix="ff-", dir="/private/tmp" if sys.platform == "darwin" else None)
-            self.server = await asyncio.start_unix_server(self._tool_call, Path(self.sock_dir) / "t", limit=1 << 20)
+            self.server = await channel.serve(self._tool_call, Path(self.sock_dir) / "t", limit=1 << 20)
         return Path(self.sock_dir) / "t"
 
     async def ready(self) -> None:
         await self._listen()
+        await lock.ready()
 
     def _engine(self, o, who, copy, tmp, system, session):
         exe = find_engine(who.engine)
@@ -841,9 +842,7 @@ class TeamHub:
     async def _command(self, o, command: str) -> str:
         """A command the user allowed, word for word, as the user."""
         p = await asyncio.create_subprocess_exec(
-            lock.SHELL,
-            "-lc",
-            command,
+            *lock.users_shell(command),
             cwd=o.project.folder,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
@@ -855,7 +854,7 @@ class TeamHub:
                 out, _ = await p.communicate()
         except BaseException as exc:
             with suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
+                end(p)
             if isinstance(exc, TimeoutError):
                 return f"stopped after {OUTSIDE_S // 60} minutes"
             raise

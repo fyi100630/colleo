@@ -5,13 +5,12 @@ code. What nobody ran is never shown as checked."""
 from __future__ import annotations
 
 import asyncio
-import os
 import re
-import signal
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..ends import end
 from ..redact import redact
 from . import lock
 
@@ -20,7 +19,7 @@ MOST = 6
 CARE = ("fast", "balanced", "thorough")
 # Always succeed, whatever the state of the work.
 _EMPTY = re.compile(
-    r"(?:\s*(?:true|:|exit\s+0|echo\b[^|&;<>]*|printf\b[^|&;<>]*|pwd|ls\b[^|&;<>]*|date)\s*(?:$|&&|;))+\s*"
+    r"(?:\s*(?:true|:|exit\s+0|echo\b[^|&;<>]*|printf\b[^|&;<>]*|pwd|ls\b[^|&;<>]*|date|dir\b[^|&;<>]*|Get-ChildItem\b[^|&;<>]*|Write-(?:Host|Output)\b[^|&;<>]*|\$true)\s*(?:$|&&|;))+\s*"
 )
 _HIDES = re.compile(r"(?:\|\||;)\s*(?:true|:|exit\s+0|echo\b[^|&;]*)\s*$")
 
@@ -46,7 +45,7 @@ async def run(command: str, copy: Path, tmp: Path, env: dict[str, str], seconds:
     """One command as the colleague could run it: no more rights than theirs."""
     tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
     p = await asyncio.create_subprocess_exec(
-        *lock.locked([*lock.BARE, command], copy, tmp),
+        *lock.locked(lock.shell(command), copy, tmp),
         cwd=copy,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,
@@ -71,7 +70,7 @@ async def run(command: str, copy: Path, tmp: Path, env: dict[str, str], seconds:
         late = True
     finally:
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(p.pid, signal.SIGKILL)  # and what it left running, such as a server
+            end(p)  # and what it left running, such as a server
         await asyncio.wait([reading], timeout=2)
         reading.cancel()
     text = redact(tail.decode(errors="replace").strip())[-3000:]

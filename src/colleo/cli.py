@@ -2057,6 +2057,18 @@ def cmd_browser(args):
     def out(**value):
         print(json.dumps(value), flush=True)
 
+    def own():
+        """On Windows there is one engine, and it came with Colleo."""
+        here = install.webkit_program() is not None and bool(browser.settings().get("installed"))
+        return {
+            "ready": here,
+            "chromium": here,
+            "webkit": False,
+            "core": browser.CHROMIUM,
+            "ardia": False,
+            "update": False,
+        }
+
     def state():
         running = engine.Engine().running() or {}
         out(
@@ -2071,6 +2083,8 @@ def cmd_browser(args):
             window=running.get("how") in (engine.SHOWN, engine.SIGN_IN, engine.IMPORT),
             size_mb=round(install.to_download() / 1e6),
             picks=not browser.settings().get("fixed"),
+            one=browser.windows.ONE,
+            **(own() if browser.windows.ONE else {}),
         )
 
     act, rest = args.action, args.more

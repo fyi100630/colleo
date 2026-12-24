@@ -1,7 +1,9 @@
 {
- "Colleagues are not available on Windows yet.": "Windows 版還沒有同事功能。",
  "Sandboxes are not available on Windows yet.": "Windows 版還沒有沙盒功能。",
  "Install the version you had again from the releases page.": "請從發行頁面重新安裝你原本的版本。",
  "The download was changed on this computer. Nothing was installed.": "下載的檔案在這台電腦上被改過，所以沒有安裝任何東西。",
- "Pictures": "圖片"
+ "Pictures": "圖片",
+ "Colleagues are not available here.": "這裡不能使用同事功能。",
+ "Recommended. It came with Colleo, so nothing is downloaded.": "建議使用。它隨 Colleo 一起安裝，不必下載。",
+ "No browser was found that Colleo can copy from. Chrome, Edge and Firefox keep other programs out.": "找不到可供 Colleo 複製的瀏覽器。Chrome、Edge 和 Firefox 不讓其他程式讀取。"
 }

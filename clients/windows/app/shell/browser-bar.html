@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Colleo Browser</title>
+<style>
+  :root { color-scheme: light dark; font: 13px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; height: 46px; display: flex; gap: 6px; align-items: center; padding: 0 10px; box-sizing: border-box; background: light-dark(#f6f6f7, #232326); }
+  button { width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: inherit; font-size: 15px; }
+  button:hover:enabled { background: light-dark(#0001, #fff2); }
+  button:disabled { opacity: .3; }
+  input { flex: 1; height: 30px; border: 1px solid light-dark(#0002, #fff3); border-radius: 9px; padding: 0 10px; background: light-dark(#fff, #1a1a1c); color: inherit; font: inherit; outline: none; }
+  input:focus { border-color: light-dark(#0006, #fff8); }
+</style>
+<button id="back" aria-label="Back" title="Back">←</button>
+<button id="forward" aria-label="Forward" title="Forward">→</button>
+<button id="reload" aria-label="Reload" title="Reload">↻</button>
+<input type="text" placeholder="https://" aria-label="Address" spellcheck="false">

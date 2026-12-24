@@ -15,7 +15,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-from . import linux
+from . import linux, windows
 
 GIB = 1 << 30
 MINUTE = 60.0
@@ -66,6 +66,10 @@ def system() -> System:
     if sys.platform == "linux":
         size, short = linux.memory()
         on, percent, low = linux.power()
+        return System(size, {"critical": CRITICAL, "warning": WARNING}.get(short, NORMAL), on, percent, low)
+    if sys.platform == "win32":
+        size, short = windows.memory()
+        on, percent, low = windows.power()
         return System(size, {"critical": CRITICAL, "warning": WARNING}.get(short, NORMAL), on, percent, low)
     if sys.platform != "darwin":
         return System()

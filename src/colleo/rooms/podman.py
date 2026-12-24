@@ -18,7 +18,6 @@ import base64
 import contextlib
 import json
 import os
-import pwd
 import random
 import shutil
 import signal
@@ -43,6 +42,8 @@ def why_not() -> str:
     if missing:
         return f"Sandboxes need a few programs of Ubuntu. Install them with: sudo apt install {' '.join(missing)}"
     if not all(_has_ids(Path(f)) for f in ("/etc/subuid", "/etc/subgid")):
+        import pwd
+
         name = pwd.getpwuid(os.getuid()).pw_name
         return (
             "Your account has no numbers for sandboxes yet. Add them with: "
@@ -52,6 +53,8 @@ def why_not() -> str:
 
 
 def _has_ids(file: Path) -> bool:
+    import pwd
+
     who = {str(os.getuid())}
     with contextlib.suppress(KeyError):
         who.add(pwd.getpwuid(os.getuid()).pw_name)
@@ -260,6 +263,7 @@ class Room:
             return 0
         with contextlib.suppress(OSError):
             (Path(self.about["dir"]) / "size").write_text(f"{size}\n", encoding="utf-8")
+        say({"size": size})  # on Windows that folder is another one
         return size
 
     async def watch(self) -> None:

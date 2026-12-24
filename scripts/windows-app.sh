@@ -15,8 +15,10 @@ case "${1:-}" in
     exit 2 ;;
   brain) shift; exec "$ROOT/.venv/bin/python" -m colleo.cli serve --host 127.0.0.1 "$@" ;;
   speech-model | update | browser | rooms) exec "$ROOT/.venv/bin/python" -m colleo.cli "$@" ;;
+  --light-browser) exec "${ELECTRON:-electron}" --no-sandbox "$ROOT/clients/windows/app/shell" "$@" ;;
   script) shift; exec "$ROOT/.venv/bin/python" -I "$@" ;;
   pdf) exit 1 ;;
 esac
+export COLLEO_BROWSER_ONE=1 COLLEO_CHANNEL=port COLLEO_WEBKIT="$ROOT/scripts/windows-app.sh"
 COLLEO_APPRUN="$ROOT/scripts/windows-app.sh" COLLEO_APP_PYTHON="${COLLEO_APP_PYTHON:-$ROOT/.venv/bin/python}" \
   exec "${ELECTRON:-electron}" "$ROOT/clients/windows/app/shell" "$@"

@@ -19,12 +19,12 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from . import ARDIA, CHROMIUM, OFF, OWN, WEBKIT, chosen, core, home, linux, move, picks, port, rules, saver
+from . import ARDIA, CHROMIUM, OFF, OWN, WEBKIT, chosen, core, home, linux, move, picks, port, rules, saver, windows
 from .bridge import Both, origin
 from .engine import HIDDEN, Engine, EngineBusy
 from .install import KIT, program, ready
 from .rules import Refused
-from .stage import Stage
+from .stage import OwnStage, Stage
 
 MAX_STEPS = 8
 MAX_READ = 6  # pages in one step
@@ -563,13 +563,16 @@ class Browsers:
                 with suppress(BrowserError):
                     return await self._tab(session)
 
-            self.stages[session] = Stage(self.sides[CHROMIUM].engine.address, target)
+            if windows.ONE:
+                self.stages[session] = OwnStage(self.sides[WEBKIT].engine, session, target)
+            else:
+                self.stages[session] = Stage(self.sides[CHROMIUM].engine.address, target)
             self.stages[session].hold = lambda: self._shown(session)
         return self.stages[session]
 
     @asynccontextmanager
     async def _shown(self, session: str):
-        async with self.busy(), self.sides[CHROMIUM].look(session):
+        async with self.busy(), self.sides[WEBKIT if windows.ONE else CHROMIUM].look(session):
             yield
 
     def step(self, session: str) -> asyncio.Lock:
@@ -584,7 +587,8 @@ class Browsers:
 
     async def _look(self, session: str, d: dict) -> None:
         with suppress(BrowserError, Refused):
-            if self.core(session) == WEBKIT and self.which() == OWN:  # only Ardia's engine shows a page live
+            # Of the two only Ardia's engine shows a page live.
+            if self.core(session) == WEBKIT and self.which() == OWN and not windows.ONE:
                 async with self.step(session):
                     await self.switch(session, CHROMIUM)
             await self.stage(session).hand(d)
@@ -883,7 +887,7 @@ class Web:
             await self.b.to_ardia(self.session)
             await self._present(asks, place="ardia")
         else:
-            if self.b.core(self.session) == WEBKIT:  # only Ardia's engine can show a page live
+            if self.b.core(self.session) == WEBKIT and not windows.ONE:  # of the two only Ardia's shows a page live
                 await self.b.switch(self.session, CHROMIUM)
             await self._present(asks, place="stage")
         return await self._with_user() if asks else "The user sees the page live on the stage now."

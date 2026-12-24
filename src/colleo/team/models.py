@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
-import signal
 from contextlib import suppress
+
+from ..ends import end
 
 LIST_S = 25
 NAMES = {"claude": "Claude Code", "agy": "AGY", "codex": "Codex"}
@@ -59,7 +59,7 @@ async def _talk(argv, env, cwd, lines, take):
             return None
     finally:
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(p.pid, signal.SIGKILL)
+            end(p)
         await p.wait()
 
 

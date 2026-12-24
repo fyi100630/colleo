@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod hotkeys;
 pub mod keys;
 pub mod launch;
+pub mod locked;
 pub mod run;
 pub mod uia;
 pub mod winlist;
@@ -76,6 +77,9 @@ pub fn main() -> i32 {
     }
     match args.first().map(String::as_str) {
         Some("app") => return app::main(&args[1..]),
+        Some("locked") => return locked::main(&args[1..]),
+        #[cfg(windows)]
+        Some("lock-probe") => return win::lock::probe(&args[1..]),
         #[cfg(windows)]
         Some("apps") => {
             let _ = win::init();
