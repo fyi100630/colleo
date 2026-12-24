@@ -61,15 +61,40 @@ new listens on a port. `packaging/stage_app.py` puts the app together, on any
 system. `scripts/windows-app.sh` runs it from a checkout on Linux with the
 fake client, to work on the windows.
 
-Not there yet, and each says so in the app: colleagues, sandboxes, Colleo
-Browser, and handing a whole chore to Claude Code or Antigravity (the STABLE
-connection). They need a lock around the programs they start, which Colleo has
-for macOS and Linux only, so on Windows they are refused. Apple's own speech
-recognition is not on Windows; the downloadable models are.
+What the Mac keeps with parts of macOS, Windows keeps with parts of its own:
 
-Windows before version 2004 cannot leave a window out of a capture: Colleo's
-own windows are black in the frames there. Windows with the page's own frame
-do not take part in Snap.
+| On the Mac | Here |
+|---|---|
+| The lock around a colleague, and around Claude Code or Antigravity doing a chore (`sandbox-exec`) | `colleo-windows locked` (`src/locked.rs`, `src/win/lock.rs`): a restricted token that needs a second yes to write, the low integrity level, a desktop and a job of its own. In a chore the client is also the debugger of what it starts, so a program that is not on the list never runs an instruction |
+| Sandboxes (Apple's Containerization) | a small Ubuntu of Colleo's own in WSL 2 (`src/colleo/rooms/wsl.py`), without Windows' drives and programs, with the engine Linux has: sandboxes, no whole virtual machines |
+| Colleo Browser (Ardia or WebKit) | the Chromium that came with the app, as a second program with a folder of its own (`app/shell/browser.js`) |
+| Apple Speech | Windows' own recognition, for the languages whose speech part is installed (`src/colleo/audio/windows_speech.py`) |
+
+**The lock proves itself.** Before the first colleague of a run, `lock-probe`
+tries from the inside to write outside its folder, to read a secret, to change,
+delete or move what steers the user's own agents, to reach Colleo's process,
+the user's desktop and Explorer and, for a chore, to read a file of the user's
+and to start a program. If one of these works, no colleague starts and the app
+says which. The lock gives `.claude`, `.codex` and `.gemini` in the home folder
+an entry for a number only it uses and the low label, and `.ssh`, `.aws`,
+`.colleo` and the like a label that keeps programs at the low level from reading
+them. The user's own access does not change.
+
+A colleague needs Git for Windows, and works with Windows PowerShell. Sandboxes
+need WSL 2 (`wsl --install --no-distribution`, once, as administrator).
+
+Different from the Mac: no whole virtual machines in sandboxes, not the user's
+own Ardia as the team's browser, and no import of everything from another
+browser. Single sign-ins are copied from Brave, Vivaldi, Opera and Chromium;
+Chrome, Edge and Firefox keep other programs out.
+
+Windows before version 2004 cannot leave a window out of a capture, it only
+blackens it. There Colleo puts what lies behind its own windows into the picture
+from the other windows, one by one; the bare desktop behind them stays black.
+
+A window that is let go at an edge of the screen fills it, a half or a quarter.
+Colleo draws the frames of its windows itself, so Windows' own keys for that
+(Win and an arrow) do not move them.
 
 Signed-in command line tools (`codex`, `claude`, `agy`) are used only when
 their file and folder belong to you, to Windows or to the administrators and

@@ -21,7 +21,9 @@ for folder in map(str, (SHARED, HERE)):
 
 import computer  # noqa: E402
 import desktop  # noqa: E402
+import models  # noqa: E402
 import plans  # noqa: E402
+import win32  # noqa: E402
 import words  # noqa: E402
 
 computer.__dict__["DESKTOP"] = ()
@@ -161,6 +163,13 @@ def set_up(cli, folder):
         return "Terminal did not open. Open it once yourself, then try again."
     return ""
 
+
+models.memory = lambda: win32.memory()  # noqa: PLW0108 - looked up when it is asked
+models.SPEECH = [
+    ("windows", "Windows Speech", "Built in", "Part of Windows. The languages you installed speech for, no key. The others hear better."),
+    *models.SPEECH,
+]  # fmt: skip
+models.suggested_speech = lambda: "whisper:small" if models.memory() < 15 << 30 else "parakeet:v3"
 
 os.environ.setdefault("COLLEO_WEBKIT", os.environ.get("COLLEO_APP_EXE") or "")  # Colleo Browser is the same program
 

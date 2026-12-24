@@ -432,12 +432,51 @@ impl Capture for WinCapture {
 }
 
 impl WinCapture {
+    /// Windows 10 before version 2004 can only blacken Colleo's own windows,
+    /// not leave them out. What lies behind them is put there from the other
+    /// windows, one by one; the bare desktop stays black.
+    fn behind_colleo(&mut self, img: &mut Bgra, region: [f64; 4]) {
+        let own = probe::interface();
+        if own == 0 {
+            return;
+        }
+        let windows = probe::windows();
+        let mut used = Vec::new();
+        for (_, hole) in windows.iter().filter(|(_, w)| w.owner.pid == own && w.on_screen) {
+            let Some(hole) = intersect(hole.rect, region) else {
+                continue;
+            };
+            let mut images = Vec::new();
+            for (hwnd, w) in windows.iter().rev().filter(|(_, w)| w.owner.pid != own && w.on_screen) {
+                if let Some(part) = intersect(w.rect, hole)
+                    && let Ok(image) = self.window_image(*hwnd)
+                {
+                    images.push((image.clone(), [w.rect[0], w.rect[1]], part));
+                    used.push(*hwnd);
+                }
+            }
+            let layers: Vec<Layer> = images
+                .iter()
+                .map(|(image, origin, keep)| Layer {
+                    image,
+                    origin: *origin,
+                    keep: *keep,
+                })
+                .collect();
+            frame::paste(img, region, &frame::composite(hole, &layers), hole);
+        }
+        self.streams.retain(|k, _| *k < 0 || used.contains(k));
+    }
+
     /// The pixels `plan` allows, and whose they are.
     fn picture(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>), String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            if !probe::leaves_windows_out() {
+                self.behind_colleo(&mut img, plan.region);
+            }
             return Ok((img, None));
         };
         // Private mode: only the bound instance's own windows, each from its

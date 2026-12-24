@@ -148,6 +148,22 @@ def idle():
     return ((kernel32.GetTickCount() - info.time) & 0xFFFFFFFF) / 1000
 
 
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        *((n, ctypes.c_uint64) for n in "abcdefg"),
+    ]
+
+
+def memory():
+    """Bytes this computer has."""
+    m = MEMORYSTATUSEX(dwLength=ctypes.sizeof(MEMORYSTATUSEX))
+    if not HERE or not kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        return 16 << 30
+    return m.a
+
+
 # ---- keys in Windows' Credential Manager, encrypted for this user
 
 CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2

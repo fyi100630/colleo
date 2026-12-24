@@ -69,6 +69,12 @@ def fuses(data):
 def app(to, version):
     """resources/app: the shell, and below it the Python."""
     shutil.copytree(WINDOWS / "shell", to, ignore=SKIP)
+    # What Colleo Browser runs in its pages is the Mac program's, out of its Swift file.
+    swift = (ROOT / "app/Sources/colleo-webkit/PageScript.swift").read_text(encoding="utf-8")
+    page = swift.split('##"""', 1)[1].rsplit('"""##', 1)[0]
+    if "globalThis.colleo = " not in page:
+        raise SystemExit("PageScript.swift holds no script")
+    (to / "page.js").write_text(page, encoding="utf-8")
     package = json.loads((to / "package.json").read_text(encoding="utf-8"))
     (to / "package.json").write_text(json.dumps({**package, "version": version}, indent=2), encoding="utf-8")
     own = to / "app"

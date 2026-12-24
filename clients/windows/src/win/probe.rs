@@ -5,9 +5,11 @@
 use std::ffi::c_void;
 
 use colleo_client_core::privacy::{ProcessProbe, WindowInfo};
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
@@ -212,6 +214,19 @@ pub fn interface() -> u32 {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
+    })
+}
+
+/// Whether this Windows can leave a window out of a capture (version 2004).
+pub fn leaves_windows_out() -> bool {
+    static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEW.get_or_init(|| {
+        let mut v = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a struct of the size it names. Unlike the others this call tells the real version.
+        unsafe { RtlGetVersion(&mut v) }.is_err() || v.dwBuildNumber >= 19041
     })
 }
 

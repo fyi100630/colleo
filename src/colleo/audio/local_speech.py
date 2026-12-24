@@ -29,6 +29,8 @@ from typing import Callable, Iterable
 
 import httpx
 
+from . import windows_speech
+
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
@@ -171,7 +173,7 @@ DEFAULT = "parakeet:v3"
 
 
 def is_local(spec: str) -> bool:
-    return spec in MODELS
+    return spec in MODELS or (spec == windows_speech.SPEC and sys.platform == "win32")
 
 
 def models_root() -> Path:
@@ -210,6 +212,10 @@ def runtime_available() -> bool:
 
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
+    if spec == windows_speech.SPEC:
+        if windows_speech.languages():
+            return None
+        return "Windows has no language it can hear yet. Add its speech part in Windows' Settings > Time & language."
     fix = f"Download it in Settings > Voice, or run: colleo speech-model install {spec}"
     if not python_supported():
         return UNSUPPORTED
@@ -310,6 +316,8 @@ def install(
 
 
 def remove(spec: str) -> None:
+    if spec == windows_speech.SPEC:
+        return  # it is part of Windows
     folder = model_dir(spec)
     try:
         shutil.rmtree(folder)
@@ -366,7 +374,19 @@ class Model:
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
-_model: Model | None = None
+class OfWindows:
+    """Windows' own, with the same words to it as to a downloaded model."""
+
+    spec = windows_speech.SPEC
+
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+        try:
+            return windows_speech.hear(pcm, rate, [language_hint, os.environ.get("COLLEO_SPEECH_LANGUAGE", "")])
+        except OSError as exc:
+            raise LocalSpeechError(str(exc)) from exc
+
+
+_model: Model | OfWindows | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
@@ -377,7 +397,7 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
             if why := problem(spec):
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
-            _model = Model(spec)
+            _model = OfWindows() if spec == windows_speech.SPEC else Model(spec)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 

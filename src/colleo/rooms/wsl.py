@@ -117,7 +117,12 @@ def _put_files(root: Path) -> None:
     with contextlib.suppress(OSError):
         if _mark(root).read_text(encoding="utf-8").strip() == now:
             return
-    inside("/bin/sh", "-c", f"rm -rf {OURS} && mkdir -p {OURS} && tar -xf - -C {OURS} --no-same-owner && echo {OURS} > {PATHS}", given=files)
+    inside(
+        "/bin/sh",
+        "-c",
+        f"rm -rf {OURS} && mkdir -p {OURS} && tar -xf - -C {OURS} --no-same-owner && echo {OURS} > {PATHS}",
+        given=files,
+    )
     _mark(root).write_text(now + "\n", encoding="utf-8")
 
 

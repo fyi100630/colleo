@@ -22,7 +22,7 @@ ONE = sys.platform == "win32" or os.environ.get("COLLEO_BROWSER_ONE") == "1"  # 
 def environment() -> dict[str, str]:
     from ..providers.win_trust import KEEP
 
-    more = ("XAUTHORITY", "COLLEO_UI_DEBUG")  # a checkout on Linux
+    more = ("XAUTHORITY", "COLLEO_UI_DEBUG", "ELECTRON")  # a checkout on Linux
     return {k: v for k, v in os.environ.items() if k.upper() in KEEP or k in more}
 
 

@@ -378,3 +378,4 @@ unknown tool or model for when the plan is used up
 GPT
 Landlock takes no rule for the network
 {0} GB
+Colleagues need Git for Windows, from git-scm.com. Install it, then try again

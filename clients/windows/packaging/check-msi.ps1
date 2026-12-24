@@ -114,6 +114,9 @@ Write-Host "Start menu: Colleo -> $($Link.TargetPath)"
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import colleo.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+# It tries from the inside what a colleague must not be able to do (src/win/lock.rs).
+& $Python -I -B -c "import sys; from colleo.team import lock_windows; why = lock_windows.missing(); print(why or 'the lock around colleagues holds'); sys.exit(bool(why))"
+if ($LASTEXITCODE -ne 0) { throw "the lock around colleagues does not hold" }
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")

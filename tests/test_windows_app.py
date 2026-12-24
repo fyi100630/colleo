@@ -370,7 +370,7 @@ def test_words_name_windows_and_never_ubuntu():
         said = [w("Key checked and saved in your keyring."), w("Virtual machines are not available on Ubuntu.")]
         assert not re.search("Ubuntu|keyring|鑰匙圈", " ".join(said)), said
         assert w(app.colleo_app.Ui.no_team)
-    assert "Windows" in w(app.colleo_app.Ui.no_team) and w(app.colleo_app.Ui.no_team) != app.colleo_app.Ui.no_team
+    assert "同事" in w(app.colleo_app.Ui.no_team) and w(app.colleo_app.Ui.no_team) != app.colleo_app.Ui.no_team
 
 
 def test_a_tool_is_set_up_with_its_makers_own_installer():
@@ -494,3 +494,84 @@ def test_the_package_turns_electrons_side_doors_off_and_pins_what_it_downloads(t
         [sys.executable, "-I", "-B", tmp_path / "app/app/colleo_app.py", "--check"], capture_output=True, text=True
     )
     assert out.returncode == 0 and "missing: none" in out.stdout, out.stderr
+
+
+def test_every_settings_page_is_made_without_what_only_unix_has(ui, monkeypatch):
+    """`os.sysconf` is not on Windows: the settings could not have opened."""
+    import os
+
+    for name in ("sysconf", "getuid", "killpg", "uname"):
+        monkeypatch.delattr(os, name, raising=False)
+    monkeypatch.setattr(app.win32, "memory", lambda: 8 << 30)
+    view = ui.app.settings_view()
+    assert view["speechTip"] == "whisper:small"
+    first = view["speech"][0]
+    assert first["id"] == "windows" and first["builtin"] and not view["speech"][1]["builtin"]
+    monkeypatch.setattr(app.win32, "memory", lambda: 32 << 30)
+    assert ui.app.settings_view()["speechTip"] == "parakeet:v3"
+
+
+def test_a_window_let_go_at_an_edge_takes_its_place(ui, monkeypatch):
+    t = app.toolkit
+    screen, work = t.Rect(0, 0, 1600, 1000), t.Rect(0, 0, 1600, 960)
+    at = lambda x, y: t.snapped(screen, work, x, y)  # noqa: E731
+    assert at(800, 0) == "full" and at(800, 500) is None and at(800, 999) is None
+    assert at(0, 500) == (0, 0, 800, 960) and at(1599, 500) == (800, 0, 800, 960)
+    assert at(0, 5) == (0, 0, 800, 480) and at(1599, 995) == (800, 480, 800, 480)
+
+    ui.open_window("settings")
+    w = ui.windows["settings"]
+    w.smallest = (600, 400)
+    down = [True]
+    monkeypatch.setattr(ui, "button_down", lambda: down[0])
+    size = w.card[2:]
+
+    def drag(*to):
+        down[0] = True
+        ui.pointer_at[:] = [w.card.x + 100, w.card.y + 14]
+        w.frame("move")
+        ui.pointer_at[:] = to
+        run(ui, 0.05)
+        down[0] = False
+        run(ui, 0.05)
+
+    drag(0, 500)
+    assert w.card == (0, 0, w.ui.display_of(0, 500).work.width // 2, w.ui.display_of(0, 500).work.height)
+    drag(700, 400)
+    assert w.card[2:] == size
+    drag(700, 0)
+    assert w.full
+
+
+def test_a_saved_key_opens_only_with_the_file_no_colleague_can_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    w = app.win32
+    kept = w.seal("OPENAI_API_KEY", "sk-secret")
+    assert b"sk-secret" not in kept and w.unseal("OPENAI_API_KEY", kept) == "sk-secret"
+    assert w.unseal("ANTHROPIC_API_KEY", kept) is None and w.unseal("OPENAI_API_KEY", kept[:-1]) is None
+    assert w.seal("A", "b") != w.seal("A", "b")
+    w.seal_file().unlink()
+    assert w.unseal("OPENAI_API_KEY", kept) is None
+    assert w.unseal("OPENAI_API_KEY", b"by hand") == "by hand"
+
+
+def test_everything_windows_loads_does_without_unix():
+    """Names that only macOS and Linux have, outside a branch that asks first."""
+    import ast
+
+    only = {
+        "os": {"sysconf", "getpgid", "setsid", "fork", "uname", "sched_getaffinity"},
+        "signal": {"SIGPIPE", "SIGHUP"},
+    }
+    asks = {"src/colleo/rooms/podman.py", "src/colleo/rooms/wsl_inside.py", "src/colleo/rooms/store.py"}
+    skip = {"colleo_app.py", "desktop.py", "light_browser.py", "models.py"}  # Ubuntu's own; models.memory is replaced
+    files = [p for p in SHARED.glob("*.py") if p.name not in skip] + [*(ROOT / "src/colleo").rglob("*.py")]
+    found = []
+    for p in files:
+        name = p.relative_to(ROOT).as_posix()
+        if name in asks:
+            continue
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.attr in only.get(n.value.id, ()):
+                found.append(f"{name}:{n.lineno} {n.value.id}.{n.attr}")
+    assert not found

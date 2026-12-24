@@ -1498,7 +1498,7 @@ class App(Choosing, Teaming, Wizard):
         s = self.settings
         keys = sorted(self.port.keys() or ())
         return {
-            **self.choosing_view(), **self.wizard_view(), "values": dict(s.values), "keys": keys, "speech": [{"id": i, "name": n, "size": z, "what": t, "state": self.speech.get(i, "missing")} for i, n, z, t in models.SPEECH],
+            **self.choosing_view(), **self.wizard_view(), "values": dict(s.values), "keys": keys, "speech": [{"id": i, "name": n, "size": z, "what": t, "state": self.speech.get(i, "missing"), "builtin": z == "Built in"} for i, n, z, t in models.SPEECH],
             "speechTip": models.suggested_speech(), "ready": self.ready_engines, "speechWorking": self.speech_working, "spoken": models.SPOKEN, "status": self.status, "mode": self.mode,
             "memory": {"tasks": self.memory.tasks, "preferences": self.memory.preferences},
             "facts": self.team_memory, "phone": self.phone, "team": self.team, "shortcutNote": self.shortcut_note,

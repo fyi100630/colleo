@@ -1966,6 +1966,8 @@ def cmd_speech_model(args):
         return 0
     runtime = local_speech.runtime_available()
     if args.action == "status":
+        if sys.platform == "win32":  # Windows' own needs none of the below
+            print("windows", "missing" if local_speech.problem("windows") else "ready", flush=True)
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
@@ -2071,7 +2073,7 @@ def cmd_browser(args):
 
     def state():
         running = engine.Engine().running() or {}
-        out(
+        value = dict(
             supported=install.supported(),
             ready=install.ready() if browser.core() == browser.CHROMIUM else install.webkit_program() is not None,
             chromium=install.ready(),
@@ -2084,8 +2086,8 @@ def cmd_browser(args):
             size_mb=round(install.to_download() / 1e6),
             picks=not browser.settings().get("fixed"),
             one=browser.windows.ONE,
-            **(own() if browser.windows.ONE else {}),
         )
+        out(**(value | (own() if browser.windows.ONE else {})))
 
     act, rest = args.action, args.more
     if act == "install" and threading.current_thread() is threading.main_thread():

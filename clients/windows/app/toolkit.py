@@ -311,12 +311,28 @@ class Floating(View):
     def pointer_went(self, x, y): ...  # the shell looks for itself
 
 
+def snapped(screen, work, x, y, near=8, corner=60):
+    """Where a window goes that is let go at (x, y): "full", a half or a quarter of the room, or None."""
+    left, right = x < screen.x + near, x >= screen.x + screen.width - near
+    top, bottom = y < screen.y + near, y >= screen.y + screen.height - near
+    half = work.width // 2
+    if left or right:
+        at = work.x if left else work.x + work.width - half
+        if y < screen.y + corner:
+            return Rect(at, work.y, half, work.height // 2)
+        if y >= screen.y + screen.height - corner:
+            return Rect(at, work.y + work.height - work.height // 2, half, work.height // 2)
+        return Rect(at, work.y, half, work.height)
+    return "full" if top and not bottom else None
+
+
 class Window(View):
     """An ordinary window: settings, setup, history, the team. Its page draws the Mac's frame
     (`frame` in base.js), and here also the shadow (ui/windows.css)."""
 
     EDGE = 6  # of it changes the size
     full = False
+    loose = None  # its own size, while it is in a place at an edge
 
     def __init__(self, ui, part, title, size, page="windows", smallest=None, fills=None):
         self.framed = page != "app" and fills is None
@@ -372,7 +388,13 @@ class Window(View):
                 part = (x - self.card.x) / self.card.width
                 self.zoom()
                 self.set_card(round(x - part * self.card.width), round(y - 14), *self.card[2:])
-            self.follow(lambda dx, dy, c: (c.x + dx, c.y + dy, c.width, c.height))
+            elif self.loose:  # out of its place at an edge it has its own size again
+                x, y = self.ui.pointer()
+                w, h = self.loose
+                part = (x - self.card.x) / self.card.width
+                self.loose = None
+                self.set_card(round(x - part * w), self.card.y, w, h)
+            self.follow(lambda dx, dy, c: (c.x + dx, c.y + dy, c.width, c.height), self.dropped)
         elif does.startswith("size-") and self.smallest and not self.full and self.ui.button_down():
             sides = does.removeprefix("size-")
             self.follow(lambda dx, dy, c: sized(c, sides, dx, dy, self.smallest))
@@ -386,7 +408,18 @@ class Window(View):
             self.set_card(*self.ui.display_of(self.card.x + self.card.width / 2, self.card.y + 20).work)
         self.tell_frame()
 
-    def follow(self, way):
+    def dropped(self):
+        """Let go at an edge of the screen: it fills it, a half or a quarter, as every window on Windows."""
+        x, y = self.ui.pointer()
+        d = self.ui.display_of(x, y)
+        place = snapped(d.bounds, d.work, x, y) if self.smallest else None
+        if place == "full":
+            self.zoom()
+        elif place and place.width >= self.smallest[0] and place.height >= self.smallest[1]:
+            self.loose = (self.card.width, self.card.height)
+            self.set_card(*place)
+
+    def follow(self, way, then=lambda: None):
         """The window goes with the pointer until the button is up."""
         first, start = self.ui.pointer(), self.card
         self.ui.shell.do("held", id=self.id, on=True)
@@ -399,6 +432,8 @@ class Window(View):
             self.set_card(*way(x - first[0], y - first[1], start))
             if not down:
                 self.ui.shell.do("held", id=self.id, on=False)
+                if self.ui.pointer() != first:
+                    then()
             return down
 
         self.ui.every(10, step)

@@ -65,6 +65,23 @@ def test_it_is_used_only_after_the_user_asked_for_it(tmp_path, monkeypatch):
     assert not browser.picks(tmp_path)
 
 
+def test_the_settings_page_learns_that_there_is_one_browser(tmp_path, monkeypatch, capsys):
+    from colleo import cli
+
+    monkeypatch.setattr(windows, "ONE", True)
+    monkeypatch.setenv("COLLEO_WEBKIT", sys.executable)
+    monkeypatch.setenv("COLLEO_BROWSER_HOME", str(tmp_path))
+    assert cli.main(["browser", "status"]) == 0
+    before = json.loads(capsys.readouterr().out)
+    assert before["one"] and before["supported"] and not before["ready"] and before["use"] == "off"
+    assert cli.main(["browser", "install"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "ready"
+    assert cli.main(["browser", "status"]) == 0
+    after = json.loads(capsys.readouterr().out)
+    assert after["ready"] and after["use"] == "own" and after["core"] == "chromium" and not after["webkit"]
+    assert cli.main(["browser", "use", "off"]) == 0 and cli.main(["browser", "remove"]) == 0
+
+
 def test_a_cookie_of_a_chromium_on_windows_opens_only_with_its_key():
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 

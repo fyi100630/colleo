@@ -182,6 +182,21 @@ fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
     }
 }
 
+/// `part` (a picture of `at`, global pixels) into a picture of `region`.
+pub fn paste(img: &mut Bgra, region: [f64; 4], part: &Bgra, at: [f64; 4]) {
+    let local = [at[0] - region[0], at[1] - region[1], at[2], at[3]];
+    let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+        return;
+    };
+    let (skip_x, skip_y) = ((-local[0]).max(0.0) as u32, (-local[1]).max(0.0) as u32);
+    let w = w.min(part.width.saturating_sub(skip_x)) as usize * 4;
+    for row in 0..h.min(part.height.saturating_sub(skip_y)) {
+        let from = ((row + skip_y) as usize * part.width as usize + skip_x as usize) * 4;
+        let to = ((row + y) as usize * img.width as usize + x as usize) * 4;
+        img.data[to..to + w].copy_from_slice(&part.data[from..from + w]);
+    }
+}
+
 /// Black over `rects` (`[x, y, w, h]`, global pixels) in a picture of
 /// `region`, a little larger than they say. Where that was, as parts of it.
 pub fn black_out(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
@@ -671,5 +686,23 @@ mod tests {
         assert_eq!(stride, 12);
         assert_eq!(&buf[..9], &[1, 2, 3, 1, 2, 3, 1, 2, 3]);
         assert_eq!(buf.len(), 24);
+    }
+
+    #[test]
+    fn a_part_lands_where_it_belongs_and_is_cut_at_the_edge() {
+        let mut part = Bgra::black(3, 2);
+        for (i, px) in part.data.chunks_exact_mut(4).enumerate() {
+            px[0] = i as u8 + 1;
+        }
+        let blue = |img: &Bgra| img.data.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>();
+        let region = [10.0, 10.0, 4.0, 3.0];
+        let mut img = Bgra::black(4, 3);
+        paste(&mut img, region, &part, [11.0, 11.0, 3.0, 2.0]);
+        assert_eq!(blue(&img), [0, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6]);
+        let mut img = Bgra::black(4, 3);
+        paste(&mut img, region, &part, [8.0, 9.0, 3.0, 2.0]);
+        assert_eq!(blue(&img), [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        paste(&mut img, region, &part, [30.0, 9.0, 3.0, 2.0]);
+        assert_eq!(blue(&img)[0], 6);
     }
 }

@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 
 # What only Windows keeps, below the home folder.
-STATE = ("AppData/Local/npm-cache", "AppData/Local/pip")
+STATE = ("AppData/Local/npm-cache",)
 SECRET = (
     "_netrc", "AppData/Roaming/gnupg", "AppData/Roaming/GitHub CLI", "AppData/Roaming/Colleo", "AppData/Local/Colleo",
 )  # fmt: skip

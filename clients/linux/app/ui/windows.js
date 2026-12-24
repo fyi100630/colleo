@@ -218,7 +218,10 @@ function speech() {
     const on = m.state === "ready", used = on && S.values.speechModel === m.id, busy = S.speechWorking === m.id, bad = typeof m.state === "string" && m.state.startsWith("failed");
     return h("div.line", h("span.what", m.name, h("small" + (bad ? ".warn" : ""), bad ? m.state.slice(8) : [m.id === S.speechTip ? T("Recommended · {0}", m.size) : m.size, h("br"), T(m.what)])), h("span.val",
       busy ? [h("span.bar", h("i", { style: { width: `${Math.round(m.state * 100)}%` } })), h("span.mono", `${Math.round(m.state * 100)}%`), btn("Cancel", () => post("speech", { what: "cancel" }))]
+        : used && m.builtin ? tag(true, "In use")
         : used ? [tag(true, "In use"), btn("Remove", () => post("speech", { what: "remove", id: m.id }))]
+          : on && m.builtin ? btn("Use", () => set("speechModel", m.id), "go")
+          : m.builtin ? h("small", T("Not on this computer"))
           : on ? [btn("Use", () => set("speechModel", m.id), "go"), btn("Remove", () => post("speech", { what: "remove", id: m.id }))]
             : btn(bad ? "Try again" : "Download", () => post("speech", { what: "install", id: m.id }), "", { disabled: !!S.speechWorking })));
   });

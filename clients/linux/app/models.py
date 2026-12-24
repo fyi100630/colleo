@@ -46,7 +46,12 @@ SPEECH = [
 
 def suggested_speech():
     """Below 16 GB of memory the Mac suggests its built-in model; here that is the smallest one."""
-    return SPEECH[2 if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 15 << 30 else 0][0]
+    return SPEECH[2 if memory() < 15 << 30 else 0][0]
+
+
+def memory():
+    """Bytes this computer has. Windows' own app says it another way (parts.py)."""
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
 
 SPOKEN = [
