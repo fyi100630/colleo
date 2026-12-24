@@ -121,7 +121,7 @@ def setup_script(cli):
 $ErrorActionPreference = 'Stop'
 $Host.UI.RawUI.WindowTitle = 'Colleo: {name}'
 function Find-Tool {{
-  $env:Path = @("$HOME\\.local\\bin", "$env:LOCALAPPDATA\\agy\\bin", "$env:APPDATA\\npm",
+  $env:Path = @("$HOME\\.local\\bin", "$env:LOCALAPPDATA\\agy\\bin", "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin", "$env:APPDATA\\npm",
     [Environment]::GetEnvironmentVariable('Path', 'User'), [Environment]::GetEnvironmentVariable('Path', 'Machine')) -join ';'
   [bool](Get-Command {program} -ErrorAction SilentlyContinue)
 }}
@@ -129,6 +129,7 @@ if (-not (Find-Tool)) {{
   Write-Host "Installing {name} from {link}`n"
   try {{
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $env:CODEX_NON_INTERACTIVE = '1'
     $text = (Invoke-WebRequest -UseBasicParsing -Uri '{link}').Content
     if ($text -is [byte[]]) {{ $text = [Text.Encoding]::UTF8.GetString($text) }}
     & ([scriptblock]::Create($text))

@@ -7,6 +7,7 @@ starts both); sound goes through PulseAudio's or PipeWire's `parec` and
 
 import array
 import base64
+import contextlib
 import json
 import math
 import os
@@ -97,7 +98,7 @@ class Brain:
             self.what = what
             path = log_path()
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if path.exists():
+            with contextlib.suppress(OSError):  # none yet, or Windows keeps it while another program reads it
                 os.replace(path, path.with_suffix(".1.log"))
             argv = [
                 self.run(),

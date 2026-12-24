@@ -30,6 +30,7 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 DEFAULT_MODEL = "haiku"
 SILENT_S = 60.0
 IDLE_S = 60.0  # an open conversation waits this long for the next step
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has none
 TURNS = 10  # then a new one: every step adds a picture
 LINE_LIMIT = 32 << 20
 
@@ -168,7 +169,10 @@ _open: dict[tuple, _Chat] = {}
 def _signal(p: asyncio.subprocess.Process, sig: int) -> None:
     if p.returncode is None:
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(p.pid, sig)
+            if hasattr(os, "killpg"):
+                os.killpg(p.pid, sig)
+            else:
+                p.kill()  # Windows has no process groups to signal
 
 
 async def _end(p: asyncio.subprocess.Process) -> None:
@@ -179,7 +183,7 @@ async def _end(p: asyncio.subprocess.Process) -> None:
         async with asyncio.timeout(2):
             await p.wait()
     except TimeoutError:
-        _signal(p, signal.SIGKILL)
+        _signal(p, SIGKILL)
 
 
 async def close_open() -> None:
@@ -190,7 +194,7 @@ async def close_open() -> None:
 @atexit.register
 def _kill_open() -> None:
     for chat in _open.values():
-        _signal(chat.p, signal.SIGKILL)
+        _signal(chat.p, SIGKILL)
 
 
 def create(model: str, config: Any) -> ClaudePlanProvider:

@@ -43,6 +43,39 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app
+
+`Colleo.exe` (the Start menu entry) is the desktop app for Windows 10 and
+later, 64-bit: the Mac app's windows, menus, shortcuts and wizard. It has
+three parts.
+
+| Part | Where | What it does |
+|---|---|---|
+| Shell | `app/shell` (Electron, pinned) | the windows, tray, sound, pictures of the pages |
+| Logic | `app/*.py` and the shared modules and pages of `../linux/app` | everything the windows show and decide |
+| Backends | `colleo-windows app` (`src/app.rs`) | capture, UI Automation, input, hotkeys, windows of other apps, the credential store |
+
+The shell starts the bundled Python, and the Python starts `colleo-windows
+app` and the brain. They talk in JSON lines over their own pipes, so nothing
+new listens on a port. `packaging/stage_app.py` puts the app together, on any
+system. `scripts/windows-app.sh` runs it from a checkout on Linux with the
+fake client, to work on the windows.
+
+Not there yet, and each says so in the app: colleagues, sandboxes, Colleo
+Browser, and handing a whole chore to Claude Code or Antigravity (the STABLE
+connection). They need a lock around the programs they start, which Colleo has
+for macOS and Linux only, so on Windows they are refused. Apple's own speech
+recognition is not on Windows; the downloadable models are.
+
+Windows before version 2004 cannot leave a window out of a capture: Colleo's
+own windows are black in the frames there. Windows with the page's own frame
+do not take part in Snap.
+
+Signed-in command line tools (`codex`, `claude`, `agy`) are used only when
+their file and folder belong to you, to Windows or to the administrators and
+nobody else may write to them (`src/colleo/providers/win_trust.py`). npm's
+`.cmd` files are never run: Colleo runs the `.exe` behind them.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
@@ -118,8 +151,9 @@ particular apps, Windows versions and display configurations.
 `packaging/build-msi.ps1` builds `Colleo-<version>-x64.msi` (WiX 5, pinned):
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `colleo-brain.cmd`
-to start it on loopback, and `colleo.cmd`, the Start menu entry. Only
+script), the brain and its dependencies next to it, the app in `app\`
+(`app\Colleo.exe` is the Start menu entry), `colleo-brain.cmd` to start the
+brain on loopback, and `colleo.cmd`, the dry-run preview in a terminal. Only
 `bin\` goes on PATH, so `bin\colleo-brain.cmd` runs the brain launcher one
 folder up: `colleo-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `colleo-windows` both work by name in a new terminal (public #1105).
@@ -180,21 +214,19 @@ and `colleo-windows` both work by name in a new terminal (public #1105).
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Colleo was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Colleo" (all users) runs `colleo.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
-  `colleo-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`colleo-windows --fake` with no
-  task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `colleo-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
+  entry "Colleo" (all users) opens the app, `app\Colleo.exe`. The dry-run
+  preview stays for the terminal: `colleo.cmd` in the install folder starts
+  the brain in its own minimized window through `colleo-brain.cmd`, unless a
+  brain already answers, waits up to a minute for the connection check to
+  pass (`colleo-windows --fake` with no task), then asks for tasks and runs
+  each one with `colleo-windows` in dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
   the build writes them with CRLF line ends. Apps and features lists Colleo
   with links to the project and its issues, and removes it.
 - **Package check.** Before installing anything, the `msi` CI job and the
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
   the MSI's own database and fails unless it ships `colleo.cmd`, both
   `colleo-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `colleo.cmd`, the PATH entry,
+  `LICENSE.txt`, the app, its Start menu entry, the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.

@@ -42,7 +42,7 @@ const say = (e, more) => {
 // ---- the app itself
 
 function pythonCommand() {
-  if (process.env.COLLEO_APP_PYTHON) { // a checkout
+  if (!app.isPackaged && process.env.COLLEO_APP_PYTHON) { // a checkout
     return [process.env.COLLEO_APP_PYTHON, path.join(__dirname, "..", "colleo_app.py"), process.env.COLLEO_APPRUN || ""];
   }
   const root = path.join(path.dirname(process.execPath), "..");
@@ -56,12 +56,11 @@ const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", 
 
 function start() {
   const [program, script, run] = pythonCommand();
-  python = spawn(program, ["-I", "-B", script, ...options(process.argv)], {
+  python = spawn(program, ["-I", "-B", "-X", "utf8", script, ...options(process.argv)], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true, // it has a console nobody sees, and so has all it starts
     env: {
       ...process.env, COLLEO_APPRUN: run, COLLEO_SHELL_PID: String(process.pid), COLLEO_APP_EXE: process.execPath,
-      PYTHONUTF8: "1",
     },
   });
   let last = [];

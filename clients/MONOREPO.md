@@ -18,6 +18,7 @@ clients/
   brain/gate/              Rust brain, phase 1: the safety gate's deny and key-combination rules
   brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the colleo-windows binary
+    app/                   the desktop app: Electron shell, and Python around the pages and logic of linux/app
   linux/                   Rust: Linux backends and the colleo-linux binary
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned

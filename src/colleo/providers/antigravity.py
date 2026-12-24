@@ -125,7 +125,7 @@ def find_agy(config: Any = None, env: dict[str, str] | None = None, home: Path |
         if folder in seen or not chatgpt._safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, "agy"))
+        found = chatgpt.find_in(folder, "agy")
         if found:
             return found
     return None

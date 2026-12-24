@@ -22,9 +22,19 @@ const PYTHON_ENV: &str = "COLLEO_BRAIN_PYTHON";
 pub fn python_args(args: &[String]) -> Option<Vec<String>> {
     let first = args.first()?.as_str();
     let head: &[&str] = match first {
-        "brain" => &["-I", "-B", "-m", "colleo.cli", "serve", "--host", "127.0.0.1"],
-        "script" => &["-I", "-B"],
-        _ if TOOLS.contains(&first) => &["-I", "-B", "-m", "colleo.cli"],
+        "brain" => &[
+            "-I",
+            "-B",
+            "-X",
+            "utf8",
+            "-m",
+            "colleo.cli",
+            "serve",
+            "--host",
+            "127.0.0.1",
+        ],
+        "script" => &["-I", "-B", "-X", "utf8"],
+        _ if TOOLS.contains(&first) => &["-I", "-B", "-X", "utf8", "-m", "colleo.cli"],
         _ => return None,
     };
     let rest = if TOOLS.contains(&first) { args } else { &args[1..] };
@@ -45,7 +55,7 @@ pub fn main(args: &[String]) -> Option<i32> {
     };
     #[cfg(windows)]
     let _job = crate::win::job::keep_together();
-    match Command::new(python).args(wanted).env("PYTHONUTF8", "1").status() {
+    match Command::new(python).args(wanted).status() {
         Ok(status) => Some(status.code().unwrap_or(1)),
         Err(e) => {
             eprintln!("could not start the brain's Python: {e}");
@@ -65,11 +75,14 @@ mod tests {
     #[test]
     fn only_known_commands_reach_python_and_always_isolated() {
         let brain = py(&["brain", "--port", "8799"]).unwrap();
-        assert_eq!(brain[..2], ["-I", "-B"]);
-        assert_eq!(brain[4..], ["serve", "--host", "127.0.0.1", "--port", "8799"]);
-        assert_eq!(py(&["script", "hear.py", "m"]).unwrap(), ["-I", "-B", "hear.py", "m"]);
+        assert_eq!(brain[..4], ["-I", "-B", "-X", "utf8"]);
+        assert_eq!(brain[6..], ["serve", "--host", "127.0.0.1", "--port", "8799"]);
         assert_eq!(
-            py(&["update", "check"]).unwrap()[3..],
+            py(&["script", "hear.py", "m"]).unwrap(),
+            ["-I", "-B", "-X", "utf8", "hear.py", "m"]
+        );
+        assert_eq!(
+            py(&["update", "check"]).unwrap()[5..],
             ["colleo.cli", "update", "check"]
         );
         for other in [&["--text", "hi"][..], &["app"], &["serve"], &["-c", "x"], &[]] {

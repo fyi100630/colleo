@@ -40,7 +40,7 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages, PYTHONPATH and PYTHONUSERBASE
     // cannot load code into the brain (as colleo-brain.cmd).
-    cmd.args(["-I", "-B", "-m", "colleo.cli", "serve", "--host"])
+    cmd.args(["-I", "-B", "-X", "utf8", "-m", "colleo.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
@@ -294,6 +294,8 @@ mod tests {
             [
                 "-I",
                 "-B",
+                "-X",
+                "utf8",
                 "-m",
                 "colleo.cli",
                 "serve",

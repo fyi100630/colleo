@@ -41,12 +41,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from . import win_trust
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "colleo_commands"
@@ -165,12 +167,15 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
+WINDOWS = sys.platform == "win32"
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if WINDOWS:
+        return win_trust.folders(home, os.environ)
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -185,8 +190,8 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    """Why no CLI can be trusted here, or None. Windows has its own check (win_trust)."""
+    if not WINDOWS and not hasattr(os, "getuid"):
         return (
             "Colleo could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -198,6 +203,8 @@ def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if WINDOWS:
+        return win_trust.safe_path(path)
     try:
         st = path.stat()
     except OSError:
@@ -220,9 +227,17 @@ def trusted_executable(path: str | Path) -> str | None:
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
+    if WINDOWS and real.suffix.lower() != ".exe":
+        return None  # a .cmd or .bat goes through cmd.exe, which reads the arguments again
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
         return str(p)
     return None
+
+
+def find_in(folder: str, name: str) -> str | None:
+    """The trusted program `name` in `folder`, or None."""
+    paths = win_trust.programs(folder, name) if WINDOWS else [os.path.join(folder, name)]
+    return next((found for p in paths if (found := trusted_executable(p))), None)
 
 
 def _path_dirs(env: dict[str, str]) -> list[str]:
@@ -260,7 +275,7 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = find_in(folder, "codex")
         if found:
             return found
     return None
@@ -296,12 +311,13 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    keep = _ENV_KEEP | win_trust.KEEP if WINDOWS else _ENV_KEEP
+    out = {k: v for k, v in env.items() if k in keep or k.startswith("LC_") or (WINDOWS and k.upper() in keep)}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
         *_candidate_dirs(home or Path.home()),
-        *_SYSTEM_PATH,
+        *(win_trust.system_folders(env) if WINDOWS else _SYSTEM_PATH),
     ]
     path: list[str] = []
     for f in folders:
