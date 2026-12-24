@@ -31,6 +31,18 @@
         "size": 219822214,
         "sha256": "2783a466991705186cb3c9f2867b3130747693c42b0e73f1a737ec76043ee2ec",
         "program": "Ardia.app/Contents/MacOS/Ardia"
+      },
+      "linux-x64": {
+        "url": "https://github.com/ardia-browser/ardia/releases/download/v0.2.52/Ardia-0.2.52-linux-x64.tar.xz",
+        "size": 213626660,
+        "sha256": "e0cd7236df2c0fb97c758a1a8fb88cbef0be6418cd801cb9b13492346a9b4414",
+        "program": "ardia/bin/ardia"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/ardia-browser/ardia/releases/download/v0.2.52/Ardia-0.2.52-linux-arm64.tar.xz",
+        "size": 201420464,
+        "sha256": "e83c88092b63328663644018cdcba3995158f919de41d9908394c5fceb95ff13",
+        "program": "ardia/bin/ardia"
       }
     }
   }

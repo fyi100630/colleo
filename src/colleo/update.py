@@ -48,6 +48,9 @@ USER_AGENT = "Colleo-update-check"
 TIMEOUT = 10.0  # seconds per connect and per read
 MANIFEST_NAME = "colleo-update.json"
 SIGNATURE_NAME = MANIFEST_NAME + ".sig"
+# The Ubuntu package has a manifest of its own: installed copies refuse one that
+# names a platform they do not know.
+DEB_MANIFEST_NAME = "colleo-update-ubuntu.json"
 MAX_API_BYTES = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_SIGNATURE_BYTES = 4 * 1024
@@ -56,7 +59,7 @@ MAX_REDIRECTS = 5
 GITHUB_HOSTS = frozenset(
     {"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 )
-PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64")
+PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64", "ubuntu-amd64")
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
 # End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
@@ -74,6 +77,7 @@ ASSET_KEYS = {
     "macos-arm64": {"name", "sha256", "size", "team_id"},
     "windows-x64": {"name", "sha256", "size", "publisher"},
     "linux-x86_64": {"name", "sha256", "size"},
+    "ubuntu-amd64": {"name", "sha256", "size"},  # the .deb; linux-x86_64 is the AppImage
 }
 
 
@@ -390,7 +394,11 @@ class Found:
         }
 
 
-def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
+def manifest_name(platform: str) -> str:
+    return DEB_MANIFEST_NAME if platform == "ubuntu-amd64" else MANIFEST_NAME
+
+
+def pick_release(releases: list, current: tuple[int, int, int], manifest: str = MANIFEST_NAME) -> dict | None:
     """The newest published (not draft, not prerelease) release whose tag is
     vX.Y.Z strictly newer than `current` and that carries the manifest and its
     signature. Never an older or equal one."""
@@ -402,7 +410,7 @@ def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
         if v is None or v <= best_v:
             continue
         names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}
-        if MANIFEST_NAME in names and SIGNATURE_NAME in names:
+        if manifest in names and manifest + ".sig" in names:
             best, best_v = r, v
     return best
 
@@ -439,12 +447,13 @@ def _find(feed: Feed, current: tuple[int, int, int], platform: str, keys: list[b
         releases = json.loads(raw)
     except ValueError:
         raise UpdateError("GitHub's answer was not readable. Try again later.") from None
-    rel = pick_release(releases, current)
+    manifest = manifest_name(platform)
+    rel = pick_release(releases, current, manifest)
     if rel is None:
         return {"status": "up_to_date", "message": "Colleo is up to date."}
     tag = rel["tag_name"]
-    manifest_raw = fetch(feed, feed.asset_url(tag, MANIFEST_NAME), MAX_MANIFEST_BYTES, timeout=timeout)
-    sig = fetch(feed, feed.asset_url(tag, SIGNATURE_NAME), MAX_SIGNATURE_BYTES, timeout=timeout)
+    manifest_raw = fetch(feed, feed.asset_url(tag, manifest), MAX_MANIFEST_BYTES, timeout=timeout)
+    sig = fetch(feed, feed.asset_url(tag, manifest + ".sig"), MAX_SIGNATURE_BYTES, timeout=timeout)
     verify_signature(manifest_raw, sig, keys)  # before anything in it is trusted
     m = parse_manifest(manifest_raw)
     if m.tag != tag:

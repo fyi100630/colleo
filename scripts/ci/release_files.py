@@ -14,7 +14,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-INSTALLERS = ("Colleo-macOS.dmg", "Colleo-linux-x86_64.AppImage", "Colleo-windows-x64.msi")
+INSTALLERS = ("Colleo-macOS.dmg", "Colleo-linux-x86_64.AppImage", "Colleo-windows-x64.msi", "Colleo-ubuntu-amd64.deb")
 ALLOWED = frozenset(INSTALLERS + ("colleo.rb", "colleo-sbom.spdx.json", "SHA256SUMS"))
 
 

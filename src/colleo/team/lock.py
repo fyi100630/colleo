@@ -3,7 +3,7 @@
 The coding agents each have their own idea of what needs a question (AGY ran a
 command that wrote outside its folder without asking), so none of them is
 relied on. The agent and everything it starts run under one macOS sandbox
-profile. What it needs outside goes through Colleo, which asks the user and
+profile, or the same rules on Linux (`lock_linux.py`). What it needs outside goes through Colleo, which asks the user and
 runs it itself. Without this lock no colleague starts.
 """
 
@@ -17,6 +17,9 @@ from pathlib import Path
 from .. import browser
 
 SANDBOX = "/usr/bin/sandbox-exec"
+# What a command is written for. Ubuntu has no zsh.
+SHELL = "/bin/zsh" if sys.platform == "darwin" else "/bin/bash"
+BARE = (SHELL, "-fc") if sys.platform == "darwin" else (SHELL, "--noprofile", "--norc", "-c")  # nobody's own settings
 
 # Where the agents keep their sign-in, sessions and caches.
 _STATE = (".claude", ".codex", ".gemini", ".npm", ".cache", "Library/Caches")
@@ -134,11 +137,20 @@ def locked(
     tmp: Path,
     socket: Path | None = None,
     home: Path | None = None,
-    more: str = "",
+    tools: str | None = None,
 ) -> list[str]:
-    """`argv` inside the lock."""
+    """`argv` inside the lock. `tools`: for a chore, the agent's program: see `only_tools`."""
+    if sys.platform == "linux":
+        from . import lock_linux
+
+        steering = (_STEERING_FILES, _STEERING_DIRS)
+        web = browser.port(Path(home or Path.home()) / ".colleo" / "browser")
+        return lock_linux.argv(argv, copy, tmp, socket, home, _STATE, steering, _SECRET, tools, web)
+    more = only_tools(tools, home) if tools else ""
     if sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK):
-        raise LockUnavailable("colleagues need macOS: this computer has no sandbox to keep them in their own copy")
+        raise LockUnavailable(
+            "colleagues need macOS or Linux: this computer has no sandbox to keep them in their own copy"
+        )
     return [SANDBOX, "-p", "\n".join(filter(None, [profile(copy, tmp, socket, home), more])), *argv]
 
 

@@ -12,8 +12,10 @@
 //! - Hidden subtrees (no SHOWING state) are skipped, and the walk is capped.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
-use colleo_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
+use colleo_client_core::backend::Focus;
+use colleo_client_core::privacy::{self, AxNode, ProcessProbe, TargetBinding};
 
 /// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
 /// value is true for protected text, which is never listed.
@@ -62,7 +64,9 @@ fn is_dialog_name(role_name: &str) -> bool {
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const ACTIVE: u32 = 1;
     pub const ENABLED: u32 = 8;
+    pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
     pub const VISIBLE: u32 = 30;
@@ -175,8 +179,149 @@ pub trait Source {
     fn grab_focus(&mut self, obj: &ObjRef) -> Result<(), String>;
     /// EditableText.InsertText at the caret (the end when there is none).
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
+    /// Have an app that keeps its tree to itself until it is asked show it.
+    /// False: it has windows and still says nothing of what is in them.
+    fn wake(&mut self, _app: &ObjRef) -> bool {
+        true
+    }
+    /// The app cannot say where on the screen its elements are (GTK 4 answers
+    /// 0 0 for each), only where in their window.
+    fn within_window_only(&mut self, _app: &ObjRef) -> bool {
+        false
+    }
+    fn states(&mut self, obj: &ObjRef) -> Result<Vec<u32>, String> {
+        self.info(obj).map(|i| i.states)
+    }
+    fn is_password(&mut self, obj: &ObjRef) -> bool {
+        self.info(obj).is_ok_and(|i| i.secure())
+    }
+    /// What has the keyboard under `obj`, found by the app itself; None: it cannot search.
+    fn focused(&mut self, _obj: &ObjRef) -> Option<Vec<ObjRef>> {
+        None
+    }
+    fn parent(&mut self, _obj: &ObjRef) -> Option<ObjRef> {
+        None
+    }
+    /// The visible password fields under `obj`, found by the app itself; None: it cannot search.
+    fn passwords(&mut self, _obj: &ObjRef) -> Option<Vec<ObjRef>> {
+        None
+    }
+    fn screen_extents(&mut self, obj: &ObjRef) -> Option<[i32; 4]> {
+        self.info(obj).ok()?.extents
+    }
+    /// Component.GetExtents in window coordinates.
+    fn window_extents(&mut self, _obj: &ObjRef) -> Option<[i32; 4]> {
+        None
+    }
 }
 
+/// A window of the target as the display server places it, without its shadow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub title: String,
+    pub rect: [i32; 4],
+}
+
+/// The windows of a process, and how the picture shows them: `from` is the
+/// place of its corner in the coordinates of `placed`, `scale` its pixels per
+/// one of theirs. The whole screen starts at 0 0; on Wayland the picture is one
+/// window, and only an app that still speaks X11 knows places on the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub placed: Vec<Placed>,
+    pub from: [i32; 2],
+    pub scale: f64,
+}
+
+impl Layout {
+    pub fn screen(placed: Vec<Placed>) -> Layout {
+        Layout {
+            placed,
+            from: [0, 0],
+            scale: 1.0,
+        }
+    }
+
+    /// The layout of a picture of `size` that shows the one of `windows` that
+    /// fits it best. Each comes with its outer place, frame and shadow included.
+    pub fn of_one(windows: Vec<([i32; 4], Placed)>, size: [f64; 2]) -> Option<Layout> {
+        let scale = |r: &[i32; 4], i: usize| size[i] / f64::from(r[i + 2].max(1));
+        // The same shape first; of two such, the one of the same size.
+        let off = |r: &[i32; 4]| (scale(r, 0) - scale(r, 1)).abs() + 0.1 * (scale(r, 0) - 1.0).abs();
+        let shown = windows
+            .iter()
+            .map(|(r, _)| *r)
+            .min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        Some(Layout {
+            from: [shown[0], shown[1]],
+            scale: scale(&shown, 0),
+            placed: windows.into_iter().map(|(_, p)| p).collect(),
+        })
+    }
+}
+
+/// The one of `placed` that an app calls `title` and gives `size`: the one with
+/// that title nearest in size, else any nearest in size.
+fn window<'a>(placed: &'a [Placed], title: &str, size: [i32; 2]) -> Option<&'a Placed> {
+    let off = |p: &&Placed| (p.rect[2] - size[0]).abs() + (p.rect[3] - size[1]).abs();
+    let named = placed.iter().filter(|p| p.title == title).min_by_key(off);
+    named.or_else(|| placed.iter().min_by_key(off))
+}
+
+/// The way from the places an app gives in one of its windows to the picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Way {
+    /// Pixels per one of the app's: on a fine screen GTK 3 and Chrome count in
+    /// points, while X11 has its windows in pixels.
+    unit: f64,
+    origin: [i32; 2],
+    from: [i32; 2],
+    scale: f64,
+}
+
+impl Way {
+    /// For the window called `title` that the app says has `size`. `within`: it
+    /// gives places in that window. Without a layout (Wayland names no
+    /// positions) the window is centered in the `region` the picture shows.
+    pub fn of(layout: Option<&Layout>, within: bool, title: &str, size: [i32; 2], region: [f64; 4]) -> Way {
+        // One larger than the screen is cut at its far end.
+        let middle = |i: usize| (region[i] + ((region[i + 2] - f64::from(size[i])) / 2.0).max(0.0)).round() as i32;
+        let found = layout.and_then(|l| window(&l.placed, title, size));
+        let unit = found.map_or(1, |p| (f64::from(p.rect[2]) / f64::from(size[0].max(1))).round() as i32);
+        let origin = match found {
+            _ if !within => [0, 0],
+            Some(p) => [p.rect[0], p.rect[1]],
+            None => [middle(0), middle(1)],
+        };
+        Way {
+            unit: f64::from(unit.clamp(1, 4)),
+            origin,
+            from: layout.map_or([0, 0], |l| l.from),
+            scale: layout.map_or(1.0, |l| l.scale),
+        }
+    }
+
+    pub fn place(&self, [x, y, w, h]: [i32; 4]) -> [i32; 4] {
+        let s = |v: i32, by: i32| ((f64::from(v) * self.unit + f64::from(by)) * self.scale).round() as i32;
+        let at = |v: i32, i: usize| s(v, self.origin[i] - self.from[i]);
+        [at(x, 0), at(y, 1), s(w, 0), s(h, 0)]
+    }
+
+    /// The way for what is in a page. On a fine screen Chrome gives the places
+    /// of its own buttons in points and those in a page in pixels; the `page`
+    /// fills the panel it is in, and so tells how many go into one.
+    pub fn into_page(&self, page: [i32; 4], panel: [i32; 4]) -> Way {
+        let [across, down] = [2, 3].map(|i| f64::from(page[i]) / f64::from(panel[i].max(1)));
+        let finer = across > 1.05 && (across - down).abs() < 0.02 * across;
+        Way {
+            unit: if finer { self.unit / across } else { self.unit },
+            ..self.clone()
+        }
+    }
+}
+
+/// The role of a page in a browser.
+pub const PAGE: &str = "document web";
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
 pub const MAX_TEXT: i32 = 500;
@@ -216,6 +361,7 @@ pub struct Listed {
     pub title: Option<String>,
     pub label: Option<String>,
     pub rect: [i64; 4],
+    pub focused: bool,
     pub obj: ObjRef,
 }
 
@@ -257,6 +403,12 @@ struct Walk<'a> {
     frame: [u32; 2],
     nodes: usize,
     listed: Vec<Listed>,
+    layout: Option<Layout>,
+    /// From the places in the window being read to the picture.
+    way: Option<Way>,
+    /// What is read is in a page.
+    paged: bool,
+    within: bool,
 }
 
 impl Walk<'_> {
@@ -273,16 +425,36 @@ impl Walk<'_> {
         ok
     }
 
-    fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
+    /// `around`: where the app says the one it is in has its place.
+    fn node(&mut self, obj: &ObjRef, depth: usize, around: Option<[i32; 4]>) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
             return None;
         }
         self.nodes += 1;
-        let info = self.src.info(obj).ok()?;
+        let mut info = self.src.info(obj).ok()?;
+        if self.within && info.extents.is_some() {
+            info.extents = Some(self.src.window_extents(obj).unwrap_or_default());
+        }
+        if depth == 1 {
+            let [_, _, w, h] = info.extents.unwrap_or_default();
+            let way = Way::of(self.layout.as_ref(), self.within, &info.name, [w, h], self.region);
+            self.way = Some(way);
+        }
         // The application root has no SHOWING state; below it, hidden
         // subtrees (other tabs, closed menus) are skipped.
         if depth > 0 && !has_state(&info.states, state::SHOWING) {
             return None;
+        }
+        let said = info.extents;
+        let outside = (self.way.clone(), self.paged);
+        if !self.paged && info.role_name == PAGE {
+            self.paged = true;
+            if let (Some(way), Some(page), Some(panel)) = (&self.way, said, around) {
+                self.way = Some(way.into_page(page, panel));
+            }
+        }
+        if let Some(way) = &self.way {
+            info.extents = info.extents.map(|e| way.place(e));
         }
         let secure = info.secure();
         let rect = info
@@ -320,15 +492,19 @@ impl Walk<'_> {
             title: some(&a.name),
             label: some(&a.description),
             rect,
+            focused: has_state(&info.states, state::FOCUSED),
             obj: obj.clone(),
         });
         for child in self.src.children(obj).unwrap_or_default() {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }
-            if let Some(c) = self.node(&child, depth + 1) {
+            if let Some(c) = self.node(&child, depth + 1, said) {
                 a.children.push(c);
             }
+        }
+        if self.paged && !outside.1 {
+            (self.way, self.paged) = outside;
         }
         Some(a)
     }
@@ -342,6 +518,7 @@ pub fn read_tree(
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
+    layout: Option<Layout>,
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
@@ -354,14 +531,134 @@ pub fn read_tree(
         frame,
         nodes: 0,
         listed: Vec::new(),
+        layout,
+        way: None,
+        paged: false,
+        within: false,
     };
     let mut roots = Vec::new();
     for app in &apps {
-        if let Some(a) = w.node(app, 0) {
+        w.src.wake(app);
+        // Wayland tells its apps nothing of where their windows are, so none can say it.
+        w.within = w.layout.is_none() || w.src.within_window_only(app);
+        if let Some(a) = w.node(app, 0, None) {
             roots.push(to_ax(&a, target));
         }
     }
     Ok((roots, w.listed))
+}
+
+/// Longest name of a focused element, in characters (as on macOS).
+const NAME_LIMIT: usize = 120;
+/// How far up its name and its dialog are looked for.
+const ANCESTORS: usize = 12;
+/// Nodes read under a dialog for its text.
+const DIALOG_NODES: usize = 80;
+
+/// What has the keyboard in the target: `known`, else what the app finds itself,
+/// else a walk that ends at `until`. A password field is only named as one.
+pub fn focus(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+    known: Option<ObjRef>,
+    until: Instant,
+) -> Option<Focus> {
+    let apps = target_apps(src, target, probe).ok()?;
+    let obj = known.or_else(|| apps.iter().find_map(|app| find_focused(src, app, until)))?;
+    let info = src.info(&obj).ok()?;
+    if info.secure() {
+        return Some(Focus {
+            role: "AXSecureTextField".into(),
+            ..Default::default()
+        });
+    }
+    let short = |s: &str| s.trim().chars().take(NAME_LIMIT).collect::<String>();
+    let own = |i: &NodeInfo| {
+        short(if i.name.trim().is_empty() {
+            &i.description
+        } else {
+            &i.name
+        })
+    };
+    let mut out = Focus {
+        role: role(&info.role_name).0.into(),
+        title: own(&info),
+        context: String::new(),
+    };
+    let mut at = obj;
+    for _ in 0..ANCESTORS {
+        let Some(up) = src.parent(&at).filter(|p| p.bus == at.bus) else {
+            break;
+        };
+        let Ok(info) = src.info(&up) else { break };
+        if info.role_name == "application" {
+            break;
+        }
+        let dialog = is_dialog(info.role, &info.role_name);
+        if out.title.is_empty() && !dialog && role(&info.role_name).0 != "window" {
+            out.title = own(&info);
+        }
+        if dialog && out.context.is_empty() {
+            let mut left = DIALOG_NODES;
+            if let Some(d) = dialog_nodes(src, &up, &mut left) {
+                out.context = privacy::dialog_text(&to_ax(&d, target), target);
+            }
+        }
+        if !out.title.is_empty() && !out.context.is_empty() {
+            break;
+        }
+        at = up;
+    }
+    Some(out)
+}
+
+/// A dialog and what is in it, for its text. Nothing of a password field.
+fn dialog_nodes(src: &mut dyn Source, obj: &ObjRef, left: &mut usize) -> Option<Accessible> {
+    *left = left.checked_sub(1)?;
+    let info = src.info(obj).ok()?;
+    if !has_state(&info.states, state::SHOWING) || info.secure() {
+        return None;
+    }
+    let kids = src.children(obj).unwrap_or_default();
+    Some(Accessible {
+        role_name: info.role_name,
+        name: info.name,
+        description: info.description,
+        children: kids
+            .iter()
+            .filter(|k| k.bus == obj.bus)
+            .filter_map(|k| dialog_nodes(src, k, left))
+            .collect(),
+        ..Default::default()
+    })
+}
+
+fn find_focused(src: &mut dyn Source, app: &ObjRef, until: Instant) -> Option<ObjRef> {
+    if let Some(found) = src.focused(app) {
+        return found.into_iter().next_back();
+    }
+    let mut stack = src.children(app).ok()?;
+    let mut found = None;
+    while let Some(o) = stack.pop() {
+        if Instant::now() > until {
+            break;
+        }
+        let Ok(states) = src.states(&o) else { continue };
+        if has_state(&states, state::FOCUSED) {
+            found = Some(o.clone()); // and maybe something in it
+            stack.clear();
+        }
+        if has_state(&states, state::SHOWING) {
+            stack.extend(
+                src.children(&o)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|k| k.bus == o.bus),
+            );
+        }
+    }
+    found
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -507,6 +804,12 @@ pub mod tests {
         pub text_reads: Vec<ObjRef>,
         pub info_reads: Vec<ObjRef>,
         pub acted: Vec<(String, ObjRef)>,
+        /// As GTK 4: 0 0 on the screen, the fixture's places within its window at 100 100.
+        pub gtk4: bool,
+        /// As Chrome before anyone asked for its tree.
+        pub asleep: bool,
+        /// Answers `passwords`.
+        pub searches: bool,
     }
 
     pub fn obj(bus: &str, path: &str) -> ObjRef {
@@ -680,6 +983,29 @@ pub mod tests {
     }
 
     impl Source for FakeBus {
+        fn parent(&mut self, obj: &ObjRef) -> Option<ObjRef> {
+            self.nodes
+                .iter()
+                .find(|(_, (_, kids, _))| kids.contains(obj))
+                .map(|(o, _)| o.clone())
+        }
+        fn passwords(&mut self, _obj: &ObjRef) -> Option<Vec<ObjRef>> {
+            self.searches.then(|| {
+                let secret = |(_, (i, ..)): &(&ObjRef, &(NodeInfo, Vec<ObjRef>, Option<String>))| i.secure();
+                self.nodes.iter().filter(secret).map(|(o, _)| o.clone()).collect()
+            })
+        }
+
+        fn wake(&mut self, _app: &ObjRef) -> bool {
+            !self.asleep
+        }
+        fn within_window_only(&mut self, _app: &ObjRef) -> bool {
+            self.gtk4
+        }
+        fn window_extents(&mut self, o: &ObjRef) -> Option<[i32; 4]> {
+            let [x, y, w, h] = self.nodes.get(o)?.0.extents?;
+            Some([x - 100, y - 100, w, h])
+        }
         fn apps(&mut self) -> Result<Vec<ObjRef>, String> {
             let root = "/org/a11y/atspi/accessible/root";
             let mut apps: Vec<ObjRef> = self
@@ -732,7 +1058,15 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed) = read_tree(
+            &mut bus,
+            target,
+            &probe,
+            [100.0, 100.0, 400.0, 300.0],
+            [800, 600],
+            Some(Layout::screen(vec![])),
+        )
+        .unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -784,7 +1118,15 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed) = read_tree(
+            &mut bus,
+            reused,
+            &probe,
+            [0.0, 0.0, 10.0, 10.0],
+            [10, 10],
+            Some(Layout::screen(vec![])),
+        )
+        .unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 
@@ -826,7 +1168,15 @@ pub mod tests {
             .push(obj(":1.5", "/dlg"));
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _) = read_tree(
+            &mut bus,
+            target,
+            &probe,
+            [100.0, 100.0, 400.0, 300.0],
+            [400, 300],
+            Some(Layout::screen(vec![])),
+        )
+        .unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);
         let dialog = |t: &str| {
             table
@@ -856,5 +1206,84 @@ pub mod tests {
             ..Default::default()
         };
         assert!(info.secure(), "the numeric role wins over a translated name");
+    }
+
+    #[test]
+    fn an_app_that_only_knows_places_in_its_window_gets_the_window_s_place() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let at = |title: &str, rect| Placed {
+            title: title.into(),
+            rect,
+        };
+        let two = vec![
+            at("Another", [0, 0, 400, 300]),
+            at("Colleo Fixture", [900, 500, 402, 300]),
+        ];
+        // The frame shows 10 px around the window (its shadow).
+        let framed = |p: &Placed| {
+            (
+                [p.rect[0] - 10, p.rect[1] - 10, p.rect[2] + 18, p.rect[3] + 20],
+                p.clone(),
+            )
+        };
+        let one = Layout::of_one(two.iter().map(framed).collect(), [420.0, 320.0]);
+        assert_eq!(
+            one.as_ref().map(|l| l.from),
+            Some([890, 490]),
+            "the window of that size"
+        );
+        assert_eq!(Layout::of_one(vec![], [420.0, 320.0]), None);
+        for (layout, region) in [
+            (Some(Layout::screen(two)), [890.0, 490.0, 420.0, 320.0]),
+            (one, [0.0, 0.0, 420.0, 320.0]),  // Wayland, an app that speaks X11
+            (None, [0.0, 0.0, 420.0, 320.0]), // Wayland: no list
+        ] {
+            let mut bus = FakeBus::fixture();
+            bus.gtk4 = true;
+            let (roots, _) = read_tree(&mut bus, target, &probe, region, [420, 320], layout).unwrap();
+            let (table, _) = element_table(&roots, target, [420, 320]);
+            let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap();
+            assert_eq!([go.x, go.y, go.w, go.h], [20, 80, 80, 30]);
+        }
+    }
+
+    #[test]
+    fn the_focused_element_has_its_name_and_the_dialog_around_it() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let alive = Alive(HashMap::from([(10, 7)]));
+        let look = |b: &mut FakeBus| {
+            focus(
+                b,
+                target,
+                &alive,
+                None,
+                Instant::now() + std::time::Duration::from_secs(1),
+            )
+        };
+        let mut b = FakeBus::fixture();
+        assert_eq!(look(&mut b), None, "nothing has the keyboard");
+        let own = |b: &mut FakeBus, path: &str| {
+            let states = &mut b.nodes.get_mut(&obj(":1.5", path)).unwrap().0.states;
+            states[0] ^= 1 << state::FOCUSED;
+        };
+        own(&mut b, "/go");
+        let go = look(&mut b).unwrap();
+        assert_eq!(
+            (go.role.as_str(), go.title.as_str(), go.context.as_str()),
+            ("button", "Go", "")
+        );
+        let window = &mut b.nodes.get_mut(&obj(":1.5", "/w")).unwrap().0;
+        (window.role, window.name) = (ROLE_DIALOG, "Delete the report?".into());
+        assert_eq!(look(&mut b).unwrap().context, "Delete the report?");
+        own(&mut b, "/go");
+        own(&mut b, "/pw");
+        let pw = look(&mut b).unwrap();
+        assert_eq!((pw.role.as_str(), pw.title.as_str()), ("AXSecureTextField", ""));
+        assert!(b.text_reads.is_empty());
+        // Another app's focused element is none of its business.
+        own(&mut b, "/pw");
+        b.nodes.get_mut(&obj(":1.9", "/b")).unwrap().0.states[0] |= 1 << state::FOCUSED;
+        assert_eq!(look(&mut b), None);
     }
 }

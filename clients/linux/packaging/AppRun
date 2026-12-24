@@ -5,6 +5,11 @@
 #                                      none is running, then the client
 #   Colleo.AppImage brain [flags]    run only the brain (loopback)
 #   Colleo.AppImage client [flags]   run only the client
+#   Colleo.AppImage speech-model ... the speech models on this computer
+#   Colleo.AppImage browser ...      Colleo's own browser: install, choose, remove
+#   Colleo.AppImage rooms ...        the team's sandboxes: install, see, change, delete
+#   Colleo.AppImage update ...       look for a signed newer release, or fetch and verify it
+#   Colleo.AppImage script FILE ...  one of the app's helpers, in the brain's Python
 #
 # Client flags: colleo-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -13,6 +18,8 @@ HERE="$(dirname "$(readlink -f "$0")")"
 PY="$HERE/python/bin/python3"
 CLIENT="$HERE/usr/bin/colleo-linux"
 export PYTHONNOUSERSITE=1
+# The light browser of Colleo's helpers comes with the Ubuntu app.
+[ ! -x "$HERE/app/colleo-webkit" ] || export COLLEO_WEBKIT="${COLLEO_WEBKIT:-$HERE/app/colleo-webkit}"
 
 brain() {
   exec "$PY" -I -c 'import sys; from colleo.cli import main; sys.argv[0] = "colleo-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"
@@ -55,6 +62,8 @@ need_pipewire() {
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  browser | rooms | speech-model | update) exec "$PY" -I -c 'import sys; from colleo.cli import main; sys.argv[0] = "colleo"; sys.exit(main())' "$@" ;;
+  script) shift; exec "$PY" -I "$@" ;;
 esac
 
 need_pipewire

@@ -43,8 +43,16 @@ def pin(part: str) -> dict | None:
     return pins()[part]["files"].get(machine())
 
 
+def packaged_kit() -> Path | None:
+    """On Linux the control program comes with Colleo's package, not as a download."""
+    if sys.platform != "linux":
+        return None
+    p = Path(os.environ.get("COLLEO_BROWSE_PROGRAM") or "/usr/lib/colleo/browse/bin/colleo-browse")
+    return p if p.is_file() and os.access(p, os.X_OK) else None
+
+
 def supported() -> bool:
-    return pin(KIT) is not None and pin(ENGINE) is not None
+    return (pin(KIT) is not None or packaged_kit() is not None) and pin(ENGINE) is not None
 
 
 def folder(part: str, root: Path | None = None) -> Path:
@@ -53,13 +61,15 @@ def folder(part: str, root: Path | None = None) -> Path:
 
 
 def program(part: str, root: Path | None = None) -> Path | None:
+    if part == KIT and (here := packaged_kit()) is not None:
+        return here
     p = pin(part)
     return folder(part, root) / p["program"] if p else None
 
 
 def webkit_program() -> Path | None:
     """Colleo's WebKit browser. It comes with the app, which says where."""
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "linux"):
         return None
     p = Path(os.environ.get("COLLEO_WEBKIT") or "/nonexistent")
     return p if p.is_file() and os.access(p, os.X_OK) else None
@@ -218,7 +228,7 @@ def _cookies_of_before(root: Path) -> None:
 
 def to_download() -> int:
     """Bytes a first install would fetch."""
-    parts = (KIT,) if _have() else (KIT, ENGINE)
+    parts = [p for p in ((KIT,) if _have() else (KIT, ENGINE)) if p != KIT or packaged_kit() is None]
     return sum((pin(p) or {}).get("size", 0) for p in parts)
 
 
@@ -232,7 +242,7 @@ def install(progress: Callable[[float], None] = lambda _: None, kit_only: bool =
     """Both parts, or only the framework for a user who picks their own Ardia."""
     root = root or home()
     fresh = not kit_only and not (root / "data").exists()
-    if pin(KIT) is None or (pin(ENGINE) is None and not kit_only):
+    if program(KIT, root) is None or (pin(ENGINE) is None and not kit_only):
         raise InstallError("The browser is not available for this computer yet.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     root.chmod(0o700)

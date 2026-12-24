@@ -47,8 +47,8 @@ class Printed:
 class Machine:
     """The program of one room. `about`: the first line it gets (struct Room)."""
 
-    def __init__(self, program: Path, about: dict, says: Callable[[str], None] = lambda _: None):
-        self.program, self.about, self.says = program, about, says
+    def __init__(self, program: Path, about: dict, says: Callable[[str], None] = lambda _: None, args=()):
+        self.program, self.about, self.says, self.args = program, about, says, args
         self.proc: asyncio.subprocess.Process | None = None
         self.waiting: dict[int, asyncio.Future] = {}
         self.printed: dict[int, Printed] = {}
@@ -66,7 +66,7 @@ class Machine:
         log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with log.open("wb") as err:
             self.proc = await asyncio.create_subprocess_exec(
-                str(self.program), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=err,
+                str(self.program), *self.args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=err,
                 limit=8 << 20, start_new_session=True,
             )  # fmt: skip
         self.reader = asyncio.create_task(self._read())

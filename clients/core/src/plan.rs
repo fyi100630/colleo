@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::lines::{Button, Line};
+use crate::strokes::Stroke;
 
 /// How the pixels of one frame map to global points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -204,12 +205,13 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Move { x, y } => vec![at(*x, *y)?],
         Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
         Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
-        Line::Drag { x1, y1, x2, y2 } => vec![
-            at(*x1, *y1)?,
-            MouseDown { button: Button::Left },
-            at(*x2, *y2)?,
-            MouseUp { button: Button::Left },
-        ],
+        Line::Drag { x1, y1, x2, y2 } => {
+            Stroke::plain((*x1, *y1), (*x2, *y2)).events(&[map.to_global(*x1, *y1)?, map.to_global(*x2, *y2)?])
+        }
+        Line::Stroke(s) => {
+            let points: Result<Vec<_>, _> = s.points.iter().map(|p| map.to_global(p.0, p.1)).collect();
+            s.events(&points?)
+        }
         Line::Scroll { x, y, dx, dy } => vec![
             at(*x, *y)?,
             Scroll {
@@ -238,6 +240,8 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         | Line::TypeElement { .. }
         | Line::FocusElement { .. }
         | Line::Open { .. }
+        | Line::React(_)
+        | Line::Copy
         | Line::NoInput { .. } => vec![],
     })
 }

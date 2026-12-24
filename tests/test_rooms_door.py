@@ -12,7 +12,7 @@ import pytest
 from colleo.rooms import CLOSED, LOCAL, OPEN, door, wider
 from colleo.rooms.door import Door, host_of, listed, public
 
-mac = pytest.mark.skipif(sys.platform == "win32", reason="rooms need macOS")
+mac = pytest.mark.skipif(sys.platform == "win32", reason="rooms need macOS or Linux")
 
 
 def through(level, request, allowed=(), ask=None, names=None, monkeypatch=None):

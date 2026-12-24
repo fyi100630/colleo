@@ -172,6 +172,8 @@ jobs:
         run: cargo build --locked --manifest-path clients/Cargo.toml -p colleo-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
+      - name: Ubuntu package (built, never uploaded)
+        run: clients/linux/packaging/build-deb.sh
 
   swift:
     name: swift

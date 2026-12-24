@@ -46,7 +46,7 @@ async def run(command: str, copy: Path, tmp: Path, env: dict[str, str], seconds:
     """One command as the colleague could run it: no more rights than theirs."""
     tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
     p = await asyncio.create_subprocess_exec(
-        *lock.locked(["/bin/zsh", "-fc", command], copy, tmp),
+        *lock.locked([*lock.BARE, command], copy, tmp),
         cwd=copy,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,

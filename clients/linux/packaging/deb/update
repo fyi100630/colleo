@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+"""Puts a downloaded Colleo package in place, or the one before it. Run by pkexec, so
+after the user gave an administrator's password (ai.colleo.app.policy).
+
+    update install FILE SHA256 VERSION
+    update back
+
+The app has checked the signed manifest; this checks again what it can: the file is
+copied where only root writes before it is read, has that SHA-256, is Colleo, is that
+version and is newer than the installed one. The installed package is kept first.
+"""
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+KEPT = Path("/var/lib/colleo")
+PREVIOUS = KEPT / "previous.deb"
+INFO = Path("/var/lib/dpkg/info")
+SCRIPTS = ("postinst", "prerm", "preinst", "postrm", "conffiles")
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive"}
+
+
+def run(*argv, **more):
+    return subprocess.run(argv, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, **more)
+
+
+def field(deb, name):
+    return run("dpkg-deb", "-f", str(deb), name).stdout.strip()
+
+
+def installed():
+    return run("dpkg-query", "-W", "-f", "${Version}", "colleo").stdout.strip()
+
+
+def take(source, digest, to):
+    """Copies the file while hashing it, so nobody can change it after the check."""
+    sha = hashlib.sha256()
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f, open(to, "wb") as out:
+        while block := f.read(1 << 20):
+            sha.update(block)
+            out.write(block)
+    if sha.hexdigest() != digest:
+        sys.exit("The downloaded file changed after it was checked, so it was not installed.")
+
+
+def keep(work):
+    """The installed package again as a file: its own files, control data and scripts."""
+    tree = Path(work) / "tree"
+    (tree / "DEBIAN").mkdir(parents=True)
+    status = run("dpkg-query", "-s", "colleo", check=True).stdout
+    # dpkg's own bookkeeping is no part of a package.
+    control = re.sub(r"^(Status|Conffiles):.*\n(?:[ \t].*\n)*", "", status, flags=re.M)
+    (tree / "DEBIAN/control").write_text(control.strip() + "\n")
+    for name in SCRIPTS:
+        if (INFO / f"colleo.{name}").exists():
+            shutil.copy2(INFO / f"colleo.{name}", tree / "DEBIAN" / name)
+    for line in run("dpkg-query", "-L", "colleo", check=True).stdout.splitlines():
+        path, to = Path(line), tree / line.lstrip("/")
+        if path.is_symlink() or path.is_file():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, to, follow_symlinks=False)
+        elif path.is_dir():
+            to.mkdir(parents=True, exist_ok=True)
+    made = Path(work) / "previous.deb"
+    run("dpkg-deb", "--root-owner-group", "-Zgzip", "-z1", "--build", str(tree), str(made), check=True)
+    os.replace(made, PREVIOUS)
+
+
+def apt(deb, *more):
+    r = run("apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *more, str(deb))
+    errors = [x for x in (r.stderr + r.stdout).splitlines() if x.startswith(("E:", "dpkg: error"))]
+    return "" if r.returncode == 0 else (errors[0] if errors else "apt")
+
+
+def install(source, digest, version):
+    with tempfile.TemporaryDirectory(dir=KEPT) as work:
+        os.chmod(work, 0o755)  # apt reads the file as its own user
+        deb = Path(work) / "colleo.deb"
+        take(source, digest, deb)
+        name, got, had = field(deb, "Package"), field(deb, "Version"), installed()
+        if name != "colleo":
+            sys.exit(f"The downloaded app is not Colleo ({name or '?'}), so it was not installed.")
+        if got != version:
+            sys.exit(f"The downloaded app is version {got}, not {version}, so it was not installed.")
+        if run("dpkg", "--compare-versions", got, "gt", had).returncode:
+            sys.exit("The update would go back to an older version, so it was not installed.")
+        keep(work)
+        os.chmod(deb, 0o644)
+        if why := apt(deb):
+            sys.exit(f"Could not replace Colleo ({why}). Nothing was changed.")
+
+
+def back():
+    if not PREVIOUS.exists():
+        sys.exit("The previous version is no longer on this Mac.")
+    if why := apt(PREVIOUS, "--allow-downgrades"):
+        sys.exit(f"Could not go back ({why}). Nothing was changed.")
+    PREVIOUS.unlink()
+
+
+if __name__ == "__main__":
+    if os.geteuid():
+        sys.exit("Run this through the app: it needs an administrator.")
+    KEPT.mkdir(mode=0o755, exist_ok=True)
+    match sys.argv[1:]:
+        case ["install", source, digest, version]:
+            install(source, digest, version)
+        case ["back"]:
+            back()
+        case _:
+            sys.exit(__doc__)

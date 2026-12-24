@@ -20,7 +20,7 @@ from brain_host import as_brain_host
 from test_server import ack, send
 from test_team_office import Script
 
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="colleagues need macOS")
+pytestmark = pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="colleagues need macOS or Linux")
 TEAM = [*CAPS, "plan", "team"]
 
 

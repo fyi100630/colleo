@@ -27,16 +27,21 @@
 //! (pixels, ownership, paint tracking, the AT-SPI walk, key maps, event
 //! mapping, portal parsing) are pure and tested on any OS.
 
+pub mod app;
 pub mod atspi;
 pub mod ax;
 pub mod display;
+pub mod hotkeys;
 pub mod input;
 pub mod keysyms;
+pub mod launch;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod secure;
 pub mod target;
+pub mod typing;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -47,6 +52,7 @@ pub mod portal_dbus;
 pub mod pw;
 #[cfg(target_os = "linux")]
 pub mod x11;
+mod xclip;
 
 use colleo_client_core::backend::Backends;
 use colleo_client_core::consent::Gate;
@@ -81,12 +87,15 @@ pub fn disclosure(a: &Args) -> String {
 /// The real backends for one run, with the app instance `--private` resolved
 /// to and the user-input monitor (None when none could start).
 pub struct Real {
+    pub hands: colleo_client_core::session::LendHands,
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
     /// Why no monitor started; folded into the "needs a way to stop" refusal
     /// so a portal error (for example "An app id is required") is visible.
     pub monitor_error: Option<String>,
+    /// The pointer can be lent to a Background task (`Hello::takeover`).
+    pub lent: bool,
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -171,6 +180,16 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("app") => return app::main(&args[1..]),
+        #[cfg(target_os = "linux")]
+        Some("apps") => {
+            let (apps, active) = linux::running_apps();
+            println!("{}", app::describe(apps, &active));
+            return 0;
+        }
+        _ => {}
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -208,7 +227,7 @@ pub fn main() -> i32 {
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, false, false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -220,11 +239,18 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use colleo_client_core::app::print;
     use colleo_client_core::backend::{Accessibility, AxAction, Input};
     use colleo_client_core::privacy::{AxNode, ProcessProbe};
     use colleo_client_core::protocol::AxElement;
 
+    use colleo_client_core::hands::HandsBackend;
+    use colleo_client_core::session::LendHands;
+    use std::time::{Duration, Instant};
+
+    use crate::atspi::Layout;
     use crate::display::{self, DisplayServer};
+    use crate::input::SystemInput;
     use crate::proc::ProcProbe;
     use crate::target::{self, Candidate};
 
@@ -249,12 +275,215 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    /// The candidates, each also by what the menu calls it.
+    fn as_in_the_menu(mut list: Vec<Candidate>, menu: &[crate::launch::Entry]) -> Vec<Candidate> {
+        for c in &mut list {
+            c.names.extend(crate::launch::menu_names(&c.names, menu));
+        }
+        list
+    }
+
+    /// Every running app this desktop lets us see, windows and accessibility,
+    /// and the processes that say their window is the active one.
+    pub fn running_apps() -> (Vec<Candidate>, Vec<u32>) {
+        let mut out = match display::detect(&|k| std::env::var(k).ok()) {
+            DisplayServer::X11 => x11::X11::connect()
+                .map(|x| x.candidates(&ProcProbe))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut active = Vec::new();
+        if let Ok(mut src) = atspi_dbus::DbusSource::connect() {
+            use crate::atspi::Source;
+            out.extend(atspi_candidates(&mut src, &ProcProbe));
+            let in_front = crate::secure::of(&mut src, crate::secure::ACTIVE).unwrap_or_default();
+            active.extend(in_front.iter().filter_map(|a| src.pid(&a.bus)));
+        }
+        (out, active)
+    }
+
+    /// What the shortcuts say, as JSON lines next to the session's.
+    fn pressed() -> crate::hotkeys::Pressed {
+        std::sync::Arc::new(|id: &str, down: bool| {
+            if down && id == crate::hotkeys::STOP {
+                // Before anything else hears of it: the interface may be the one that hangs.
+                if let Some(asked) = &*RUNNING.lock().unwrap_or_else(|e| e.into_inner()) {
+                    asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            print(&serde_json::json!({ "event": "shortcut", "id": id, "down": down }));
+        })
+    }
+
+    /// The stop flag of the session that runs now (`ChannelMonitor::asked`).
+    static RUNNING: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        std::sync::Mutex::new(None);
+
+    /// X11: grab them now. Wayland: one portal session has them and the stop
+    /// shortcut, so the desktop asks about all of them once: `now`, or when
+    /// the first session starts.
+    pub fn bind_shortcuts(bindings: crate::hotkeys::Bindings, now: bool) {
+        if display::detect(&|k| std::env::var(k).ok()) == DisplayServer::X11 {
+            for problem in x11::grab_shortcuts(bindings, pressed()) {
+                print(&serde_json::json!({ "event": "shortcut_problem", "text": problem }));
+            }
+        } else {
+            let _ = BINDINGS.set(bindings);
+            if now {
+                std::thread::spawn(|| {
+                    // Refused or closed: the next session asks again and says so.
+                    let _ = keep_shortcuts(None);
+                });
+            }
+        }
+    }
+
+    static BINDINGS: std::sync::OnceLock<crate::hotkeys::Bindings> = std::sync::OnceLock::new();
+
+    /// The interface shows this sentence (`colleo_app.py`, SHARING_RESTARTED).
+    const SHARING_RESTARTED: &str = "Your desktop's sharing service restarted, so Colleo stopped. Ask again to go on.";
+
+    type Stops = std::sync::mpsc::Sender<crate::monitor::Signal>;
+    /// Who hears the stop shortcut: the session that runs now. The outer
+    /// `Option` says whether the portal session with the shortcuts lives.
+    static STOPS: std::sync::Mutex<Option<Option<Stops>>> = std::sync::Mutex::new(None);
+    /// Held while the desktop asks, so a session waits for the answer to the first question.
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Wayland: have the shortcuts bound, and let `to` hear the stop one. They
+    /// stay bound between sessions, as they do on X11.
+    fn keep_shortcuts(to: Option<Stops>) -> Result<(), String> {
+        let stops = || STOPS.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(heard) = &mut *stops() {
+            *heard = to;
+            return Ok(());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bound = portal_dbus::start_shortcuts(tx, BINDINGS.get().cloned().unwrap_or_default(), pressed())?;
+        print(&serde_json::json!({ "event": "shortcuts", "keys": bound }));
+        *stops() = Some(to);
+        std::thread::spawn(move || {
+            for signal in rx {
+                let heard = match &*stops() {
+                    Some(Some(to)) => to.send(signal).is_ok(),
+                    _ => false,
+                };
+                if !heard {
+                    // No session: the interface still has its own things to stop.
+                    pressed()(crate::hotkeys::STOP, true);
+                }
+            }
+            // The portal session is gone, so nothing can stop the agent: the
+            // session hears that as a stop (`ChannelMonitor::drain`).
+            *stops() = None;
+            if BINDINGS.get().is_some() {
+                // The interface starts this program again, which binds them anew. First the session lets go.
+                std::thread::sleep(Duration::from_secs(1));
+                eprintln!("{SHARING_RESTARTED}");
+                std::process::exit(3);
+            }
+        });
+        Ok(())
+    }
+
+    /// The OS side of one app session.
+    pub fn app_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client_core::app::Parts, String> {
+        let mut real = build(hello.mode, hello.private.as_deref(), hello.takeover, hello.hands)?;
+        let on_x11 = display::detect(&|k| std::env::var(k).ok()) == DisplayServer::X11;
+        if on_x11
+            && hello.private.is_none()
+            && let Ok(src) = atspi_dbus::DbusSource::connect()
+        {
+            // The whole screen is shared: the app in front can be asked about its controls.
+            let places = x11::X11::connect()?;
+            real.backends.ax = ax_backend(
+                Some(src),
+                Some(Box::new(move |pid, _| Some(Layout::screen(places.placed(pid))))),
+            );
+        }
+        let monitor = match real.monitor {
+            // The app bound a system shortcut that stops the agent.
+            None if hello.stop_key => ChannelMonitor::idle(),
+            m => require_monitor(hello.mode, m).map_err(|why| with_cause(why, real.monitor_error))?,
+        };
+        let desktop: Option<colleo_client_core::session::Desktop> = if on_x11 {
+            let x = x11::X11::connect()?;
+            Some(Box::new(move || {
+                let (px, py) = x.pointer().unwrap_or_default();
+                let at = colleo_client_core::protocol::Point {
+                    x: px as f64,
+                    y: py as f64,
+                };
+                let (binding, name) = x.active(&ProcProbe);
+                (at, binding, name)
+            }))
+        } else {
+            None
+        };
+        Ok(colleo_client_core::app::Parts {
+            backends: real.backends,
+            target: real.target,
+            monitor: user_monitor(monitor),
+            opener: Some(Box::new(crate::launch::open)),
+            desktop,
+            // X11: touching the mouse takes it back. Wayland shows no program the
+            // user's own input, so there the stop shortcut does, as in Drive.
+            takeover: real.lent,
+            hands: Some(real.hands),
+        })
+    }
+
+    /// Whether the active window belongs to `app`, by what the apps say.
+    fn in_front(src: &mut atspi_dbus::DbusSource, app: TargetBinding) -> bool {
+        use crate::atspi::Source;
+        let active = crate::secure::of(src, crate::secure::ACTIVE).unwrap_or_default();
+        active.iter().any(|a| src.pid(&a.bus) == Some(app.pid))
+    }
+
+    fn hands_with<P: input::Post + 'static>(mut input: SystemInput<P>) -> HandsBackend {
+        input.theirs = true;
+        let (mut asked, mut locked) = (None::<Instant>, false);
+        let mut method = crate::typing::InputMethod::default();
+        HandsBackend {
+            input: Box::new(input),
+            locked: Box::new(move || {
+                // A phone sends sixty things a second.
+                if asked.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+                    locked = screen_locked();
+                    asked = Some(Instant::now());
+                }
+                locked
+            }),
+            plain: Box::new(move |on| method.rest(on)),
+        }
+    }
+
+    /// The lock screen takes no input from a phone. What the login manager says.
+    fn screen_locked() -> bool {
+        let ask = || -> zbus::Result<bool> {
+            let conn = zbus::blocking::connection::Builder::system()?
+                .method_timeout(Duration::from_millis(500))
+                .build()?;
+            zbus::blocking::Proxy::new(
+                &conn,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session",
+            )?
+            .get_property("LockedHint")
+        };
+        ask().unwrap_or(false)
+    }
+
+    pub fn build(mode: Mode, private: Option<&str>, lend_pointer: bool, hands: bool) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
-        // AT-SPI only in Private mode: full screen reads no app's tree, so it
-        // neither connects to the accessibility bus nor turns it on.
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor.asked.clone());
+        // The elements of an app are read in Private mode, and by the app for the one
+        // in front (`app_parts`). Else full screen asks that one for the places of its
+        // password fields, nothing else.
         let mut atspi = match private {
             Some(_) => Some(
                 atspi_dbus::DbusSource::connect()
@@ -262,6 +491,12 @@ mod linux {
             ),
             None => None,
         };
+        // Every frame is checked for password fields, so without the bus there is none to send.
+        let watched = |places| match atspi_dbus::DbusSource::connect() {
+            Ok(src) => crate::secure::over(src, places),
+            Err(_) => crate::secure::Mask::new(|_, _, _| Err(crate::secure::NO_BUS.into())),
+        };
+        let menu = private.map(|_| crate::launch::menu()).unwrap_or_default();
         match server {
             DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
             DisplayServer::X11 => {
@@ -270,13 +505,19 @@ mod linux {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
                         let mut candidates = x.candidates(&probe);
                         candidates.extend(atspi_candidates(a, &probe));
-                        candidates
+                        as_in_the_menu(candidates, &menu)
                     })?),
                     _ => None,
                 };
-                let capture = x11::X11Capture::new(x, target)?;
-                let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
+                let mut capture = x11::X11Capture::new(x, target)?;
+                let seen = x11::X11::connect()?;
+                capture.mask = Some(watched(Some(Box::new(move |pid, _| {
+                    Some(Layout::screen(seen.placed(pid)))
+                }))));
+                // XTest refuses anything but Drive itself, so a Background
+                // session that may be lent the pointer still acts on elements.
+                let input: Box<dyn Input> = if mode == Mode::Drive || (lend_pointer && mode == Mode::Background) {
+                    Box::new(SystemInput::new(x11::XTestInput::new(x11::X11::connect()?)?))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -284,57 +525,92 @@ mod linux {
                     Ok(()) => (Some(monitor), None),
                     Err(err) => (None, Some(err)),
                 };
+                let places = x11::X11::connect()?;
                 Ok(Real {
+                    hands: Box::new(|| {
+                        let xtest = x11::XTestInput::new(x11::X11::connect()?)?;
+                        Ok(hands_with(SystemInput::new(xtest)))
+                    }),
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(
+                            atspi,
+                            Some(Box::new(move |pid, _| Some(Layout::screen(places.placed(pid))))),
+                        ),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     monitor_error,
+                    lent: true,
                 })
             }
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
-                        atspi_candidates(a, &probe)
+                        as_in_the_menu(atspi_candidates(a, &probe), &menu)
                     })?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
-                let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
-                let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
-                let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
-                } else {
-                    Box::new(input::ElementsOnly)
-                };
-                // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                // The desktop asks about the shortcuts first, then about the screen: one
+                // dialog at a time. No bound stop shortcut means no monitor: acting modes are refused.
+                let (monitor, monitor_error) = match keep_shortcuts(Some(tx)) {
                     Ok(()) => (Some(monitor), None),
                     Err(err) => (None, Some(err)),
                 };
+                let lent = lend_pointer && mode == Mode::Background;
+                let mut session =
+                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive || hands || lent)?;
+                if mode == Mode::Drive && !session.may_post {
+                    return Err("the desktop did not allow remote interaction".into());
+                }
+                let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
+                let session = std::rc::Rc::new(session);
+                let theirs = session.may_post.then(|| session.clone());
+                let lend: LendHands = Box::new(move || {
+                    let session = theirs.clone().ok_or("the desktop was not asked for the pointer")?;
+                    Ok(hands_with(SystemInput::new(portal_dbus::RemoteInput::new(session))))
+                });
+                let capture =
+                    portal_dbus::PortalCapture::new(session.clone(), frames, target, Some(watched(streamed())));
+                let lent = lent && session.may_post;
+                let input: Box<dyn Input> = if mode == Mode::Drive || lent {
+                    let mut input = SystemInput::new(portal_dbus::RemoteInput::new(session));
+                    if let Ok(mut src) = atspi_dbus::DbusSource::connect() {
+                        input.front = Some(Box::new(move |app| in_front(&mut src, app)));
+                    }
+                    Box::new(input)
+                } else {
+                    Box::new(input::ElementsOnly)
+                };
                 Ok(Real {
+                    hands: lend,
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, streamed()),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     monitor_error,
+                    lent,
                 })
             }
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
+    /// Wayland: the windows of the apps that speak X11 there (XWayland). Each
+    /// reader has a connection of its own; without XWayland there are none.
+    fn streamed() -> Option<ax::Places> {
+        let x = x11::X11::connect().ok()?;
+        Some(Box::new(move |pid, size| x.streamed(pid, size)))
+    }
+
+    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, places: Option<ax::Places>) -> Box<dyn Accessibility> {
         match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
+            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe), places)),
             None => Box::new(NoAccessibility),
         }
     }

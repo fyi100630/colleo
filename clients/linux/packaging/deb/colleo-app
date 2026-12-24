@@ -1,0 +1,7 @@
+#!/bin/sh
+# The Ubuntu app, on the distribution's own Python (GTK 3 and WebKitGTK bindings).
+# `python3` can be set to another version, which has no bindings: then the first one that does.
+for python in /usr/bin/python3 /usr/bin/python3.??; do
+    "$python" -I -c "import gi._gi" 2>/dev/null && exec "$python" -I /usr/lib/colleo/app/colleo_app.py "$@"
+done
+exec /usr/bin/python3 -I /usr/lib/colleo/app/colleo_app.py "$@"

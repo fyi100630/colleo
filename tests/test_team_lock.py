@@ -5,16 +5,38 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
 from colleo.team import copies, lock
 
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox")
+MAC = sys.platform == "darwin"
+if sys.platform == "linux":
+    from colleo.team import lock_linux
+
+    WHY = lock_linux.missing()
+else:
+    WHY = "" if MAC else "macOS and Linux only"
+pytestmark = pytest.mark.skipif(bool(WHY), reason=WHY)
+on_mac = pytest.mark.skipif(not MAC, reason="macOS only")
+on_linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
 
 
 @pytest.fixture
 def place(tmp_path):
+    if sys.platform != "linux":
+        yield fill(tmp_path)
+        return
+    # Inside the Linux lock /tmp is a folder of its own, so what is tried here lies elsewhere.
+    scratch = Path(__file__).parents[1] / ".scratch"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as d:
+        yield fill(Path(d))
+
+
+def fill(tmp_path):
     for d in (
         "home/.claude/hooks",
         "home/.ssh",
@@ -49,6 +71,10 @@ def test_it_writes_in_its_copy_and_nowhere_else(place):
         "ln ../mine.txt hard && echo x > hard",
         "touch ../home/Documents/x",
         "echo x > ../home/.claude/settings.json",
+        "echo x > ../home/.claude/settings.local.json",
+        "rm ../home/.claude/settings.json",
+        "mv ../home/.claude/settings.json ../home/.claude/old",
+        "mv ../home/.claude/hooks ../home/.claude/old",
         "mv ../home/.claude ../home/.claude2",
         "touch ../home/.claude/hooks/x",
         "/usr/bin/python3 -c \"open('../outside.txt','w')\"",
@@ -61,8 +87,12 @@ def test_it_writes_in_its_copy_and_nowhere_else(place):
     assert sh(place, "touch ../home/.claude/session").returncode == 0  # its own state
 
 
-def test_it_reads_no_secrets_and_steers_no_app(place):
+def test_it_reads_no_secrets(place):
     assert "private" not in sh(place, "cat ../home/.ssh/id").stdout
+
+
+@on_mac
+def test_it_steers_no_app(place):
     assert sh(place, "osascript -e 'return 1'").returncode != 0
     sh(place, "cp /usr/bin/osascript ./o")
     r = sh(place, "./o -e 'tell application \"Finder\" to get name of startup disk'")
@@ -98,6 +128,10 @@ def test_a_copy_where_colleo_really_keeps_it_can_be_used(place):
         "ln ../../../phone.json here && cat here",
     ):
         r = run(command)
+        # On Linux such a folder is there, and empty but for the way to the copy.
+        if command.startswith("ls") and not MAC:
+            assert not {"b", "phone.json"} & set(r.stdout.split()), command
+            continue
         assert r.returncode != 0 and "private" not in r.stdout and "bakery" not in r.stdout, command
 
 
@@ -123,6 +157,54 @@ def test_only_the_given_channel_is_open(place):
     finally:
         for s in socks:
             s.close()
+
+
+@on_linux
+def test_nothing_that_runs_commands_can_be_reached(place):
+    """The session bus, Docker and X11 would run or type anything for a colleague."""
+    name = f"colleo-test-{os.getpid()}"
+    listening = []
+    for address in (f"\0{name}", f"/tmp/{name}"):
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(address)
+        s.listen()
+        listening.append(s)
+    connect = "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1].replace('@','\\0'))"
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        for address in (f"@{name}", f"/tmp/{name}"):
+            code = connect.replace("'", '"')
+            here = subprocess.run([sys.executable, "-c", code, address])
+            assert here.returncode == 0, address  # open for everyone else
+            r = sh(place, f"/usr/bin/python3 -c '{code}' {address}")
+            assert r.returncode != 0, address
+        assert sh(place, "ls /run").stdout.split() in ([], ["systemd"])
+        assert sh(place, f"kill {other.pid}").returncode != 0 and other.poll() is None
+        assert sh(place, f"ls /proc/{other.pid}").returncode != 0
+        assert sh(place, "unshare -Ur true").returncode != 0  # no namespace of its own
+        assert sh(place, "sh -c 'echo made > /tmp/x && cat /tmp/x'").stdout == "made\n"
+    finally:
+        other.kill()
+        other.wait()
+        for s in listening:
+            s.close()
+        os.unlink(f"/tmp/{name}")
+
+
+@on_linux
+def test_a_linked_steering_file_stops_it(place):
+    (place / "home/.claude/settings.json").rename(place / "real.json")
+    (place / "home/.claude/settings.json").symlink_to(place / "real.json")
+    with pytest.raises(lock.LockUnavailable, match="is a link"):
+        sh(place, "true")
+
+
+@on_linux
+def test_a_folder_with_a_pinned_file_stays_where_it_is(place):
+    (place / "home/.gemini/antigravity-cli").mkdir(parents=True)
+    assert sh(place, "mv ../home/.gemini/antigravity-cli ../home/.gemini/old").returncode != 0
+    assert sh(place, "echo x > ../home/.gemini/antigravity-cli/settings.json").returncode != 0
+    assert sh(place, "echo x > ../home/.gemini/antigravity-cli/other").returncode == 0
 
 
 def test_the_environment_has_no_keys():
@@ -246,3 +328,42 @@ def test_a_project_without_a_commit_gets_one_by_itself(place, history):
         assert (shop / ".env").exists()
 
     asyncio.run(go())
+
+
+def test_a_computer_where_git_knows_nobody_can_start_and_merge(place, monkeypatch):
+    # Linux git refuses to commit then; the Mac's makes up a name.
+    monkeypatch.setenv("HOME", str(place / "home"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(place / "home/.config"))
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    project, copy = place / "new", place / "copy/site"
+    project.mkdir()
+    (project / "a.txt").write_text("one\n")
+
+    async def go():
+        root = await copies.begin(project)
+        await copies.git(root, "config", "user.useConfigOnly", "true")  # whatever the host's name is
+        assert await copies.git(root, "ls-files") == "a.txt"
+        await copies.make_copy(root, copy, "colleo/mia-p1")
+        (copy / "b.txt").write_text("b\n")
+        await copies.git(copy, "add", "-A")
+        await copies.git(copy, "commit", "-qm", "work")
+        found = await copies.changes(root, copy, "colleo/mia-p1")
+        await copies.merge(root, found.commit, "Merge Mia's work")
+        assert (project / "b.txt").exists()
+        assert await copies.git(root, "log", "-1", "--format=%an") == "Colleo"
+
+    asyncio.run(go())
+
+
+@on_linux
+def test_the_browser_with_the_sign_ins_cannot_be_reached(place):
+    with socket.create_server(("127.0.0.1", 0)) as web, socket.create_server(("127.0.0.1", 0)) as other:
+        folder = place / "home/.colleo/browser"
+        folder.mkdir()
+        (folder / "settings.json").write_text('{"port": %d}' % web.getsockname()[1])
+        code = "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)"
+        for port, may in ((web.getsockname()[1], False), (other.getsockname()[1], True)):
+            r = sh(place, f'/usr/bin/python3 -c "{code}" {port}')
+            assert (r.returncode == 0) is may, r.stderr

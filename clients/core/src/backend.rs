@@ -31,6 +31,15 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// The pixels of `plan` now, as `size` RGB pixels, for a `react` line. They
+    /// stay on this computer, so nothing is encoded or blacked out.
+    fn look(&mut self, _display: u32, _plan: &CapturePlan, _size: [u32; 2]) -> Result<Vec<u8>, String> {
+        Err("this client cannot watch it".into())
+    }
+    /// Password fields blacked out of the last frame, `[x, y, w, h]` as parts of it.
+    fn covered(&self) -> Vec<[f64; 4]> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +47,13 @@ pub enum AxAction {
     Press,
     Focus,
     Insert(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Focus {
+    pub role: String,
+    pub title: String,
+    pub context: String,
 }
 
 pub trait Accessibility {
@@ -48,6 +64,19 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The element of the app that has the keyboard: its role, its name (else
+    /// that of what it is in) and the text of the dialog around it. Never a value.
+    fn focus(&mut self, _target: TargetBinding) -> Option<Focus> {
+        None
+    }
+    /// Remember an element of the last tree, so that a drawing can follow it.
+    /// `rect` is where it is now, in global points.
+    fn hold(&mut self, _name: &str, _target: TargetBinding, _element: &AxElement, _rect: [f64; 4]) {}
+    /// Where the elements remembered by `hold` are now, None for one that is
+    /// gone. Every other name is forgotten.
+    fn held(&mut self, _names: &[String]) -> Vec<(String, Option<[f64; 4]>)> {
+        Vec::new()
+    }
 }
 
 pub trait Input {

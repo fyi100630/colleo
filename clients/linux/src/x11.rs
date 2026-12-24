@@ -11,10 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use colleo_client_core::backend::{Capture, Frame, Input};
-use colleo_client_core::plan::PlannedEvent;
+use colleo_client_core::backend::{Capture, Frame};
 use colleo_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use colleo_client_core::protocol::{DisplayInfo, Mode};
+use colleo_client_core::protocol::DisplayInfo;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::composite::{self, ConnectionExt as _};
@@ -22,17 +21,21 @@ use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState, Window,
+    self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GrabMode, ImageFormat, ImageOrder,
+    MapState, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use crate::atspi::{Layout, Placed};
+use crate::hotkeys::{Bindings, Pressed};
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas, PixelFormat};
 use crate::proc::ProcProbe;
+use crate::secure::{self, Mask};
 use crate::target::Candidate;
 use crate::windows::{self, Owned, PaintTracker, X11Window};
 
@@ -43,9 +46,12 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 struct Atoms {
     client_list_stacking: u32,
     client_list: u32,
+    active: u32,
     wm_pid: u32,
     wm_state: u32,
     wm_state_hidden: u32,
+    wm_name: u32,
+    frame_extents: u32,
 }
 
 /// One X connection with what every backend needs from it.
@@ -66,9 +72,12 @@ impl X11 {
         let atoms = Atoms {
             client_list_stacking: atom(b"_NET_CLIENT_LIST_STACKING")?,
             client_list: atom(b"_NET_CLIENT_LIST")?,
+            active: atom(b"_NET_ACTIVE_WINDOW")?,
             wm_pid: atom(b"_NET_WM_PID")?,
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+            wm_name: atom(b"_NET_WM_NAME")?,
+            frame_extents: atom(b"_GTK_FRAME_EXTENTS")?,
         };
         Ok(X11 {
             conn,
@@ -131,6 +140,55 @@ impl X11 {
             viewable: attrs.map_state == MapState::VIEWABLE,
             hidden,
         })
+    }
+
+    /// The process of the window in front.
+    pub fn front(&self) -> Option<u32> {
+        let id = *self.prop32(self.root, self.atoms.active, AtomEnum::WINDOW, 1).first()?;
+        self.prop32(id, self.atoms.wm_pid, AtomEnum::CARDINAL, 1)
+            .first()
+            .copied()
+    }
+
+    /// The visible windows of `pid`, each without the shadow its app draws around it.
+    pub fn placed(&self, pid: u32) -> Vec<Placed> {
+        self.windows_of(pid).into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Wayland shares one window in a picture of `size`. For an app that speaks
+    /// X11 there: how that picture shows its windows. None: it has none here.
+    pub fn streamed(&self, pid: u32, size: [f64; 2]) -> Option<Layout> {
+        let outer = |w: X11Window| {
+            let at = self.conn.get_geometry(w.frame).ok()?.reply().ok()?;
+            Some([at.x as i32, at.y as i32, at.width as i32, at.height as i32])
+        };
+        let windows = self.windows_of(pid).into_iter();
+        Layout::of_one(windows.filter_map(|(w, p)| Some((outer(w)?, p))).collect(), size)
+    }
+
+    fn windows_of(&self, pid: u32) -> Vec<(X11Window, Placed)> {
+        let mine = |w: &X11Window| w.pid == Some(pid) && w.viewable && !w.hidden;
+        self.list()
+            .into_iter()
+            .filter(mine)
+            .map(|w| {
+                let shadow = self.prop32(w.id, self.atoms.frame_extents, AtomEnum::CARDINAL, 4);
+                let [l, r, t, b] = <[u32; 4]>::try_from(shadow).unwrap_or_default().map(|v| v as i32);
+                let placed = Placed {
+                    title: self.title(w.id),
+                    rect: [w.rect[0] + l, w.rect[1] + t, w.rect[2] - l - r, w.rect[3] - t - b],
+                };
+                (w, placed)
+            })
+            .collect()
+    }
+
+    fn title(&self, w: Window) -> String {
+        let asked = self
+            .conn
+            .get_property(false, w, self.atoms.wm_name, AtomEnum::ANY, 0, 1024);
+        let raw = asked.ok().and_then(|c| c.reply().ok()).map(|r| r.value);
+        String::from_utf8_lossy(&raw.unwrap_or_default()).into_owned()
     }
 
     /// Managed windows bottom to top (`_NET_CLIENT_LIST_STACKING`, else
@@ -271,6 +329,47 @@ impl X11 {
         Ok(out)
     }
 
+    /// The app instance in front and its name.
+    pub fn active(&self, probe: &dyn ProcessProbe) -> (Option<TargetBinding>, Option<String>) {
+        let Some(w) = self
+            .prop32(self.root, self.atoms.active, AtomEnum::WINDOW, 1)
+            .first()
+            .copied()
+            .filter(|w| *w != x11rb::NONE)
+        else {
+            return (None, None);
+        };
+        let Some(pid) = self
+            .prop32(w, self.atoms.wm_pid, AtomEnum::CARDINAL, 1)
+            .first()
+            .copied()
+        else {
+            return (None, None);
+        };
+        let binding = probe
+            .start_time(pid)
+            .map(|start_time| TargetBinding { pid, start_time });
+        (
+            binding,
+            self.class_names(w).pop().or_else(|| crate::proc::names(pid).pop()),
+        )
+    }
+
+    fn class_names(&self, w: Window) -> Vec<String> {
+        let class = self
+            .conn
+            .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.value)
+            .unwrap_or_default();
+        class
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect()
+    }
+
     /// The pointer position in root coordinates.
     pub fn pointer(&self) -> Result<(i16, i16), String> {
         let p = self.conn.query_pointer(self.root).map_err(e)?.reply().map_err(e)?;
@@ -287,19 +386,7 @@ impl X11 {
                 continue;
             };
             let mut names = crate::proc::names(pid);
-            let class = self
-                .conn
-                .get_property(false, w.id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map(|r| r.value)
-                .unwrap_or_default();
-            names.extend(
-                class
-                    .split(|b| *b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned()),
-            );
+            names.extend(self.class_names(w.id));
             out.push(Candidate {
                 binding: TargetBinding { pid, start_time },
                 names,
@@ -322,6 +409,9 @@ pub struct X11Capture {
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
+    /// Finds the password fields to black out; None: only in tests of the picture itself.
+    pub mask: Option<Mask>,
+    covered: Vec<[f64; 4]>,
 }
 
 impl X11Capture {
@@ -349,6 +439,8 @@ impl X11Capture {
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
+            mask: None,
+            covered: Vec::new(),
         })
     }
 
@@ -435,11 +527,88 @@ impl X11Capture {
         let rgb = self
             .x
             .image(self.x.root, root_visual, x as i16, y as i16, w as u16, h as u16)?;
-        Ok(Canvas {
+        let mut canvas = Canvas {
             width: w as u32,
             height: h as u32,
             rgb,
-        })
+        };
+        let over = |r: &[f64; 4]| {
+            r[0] < (x + w) as f64 && r[1] < (y + h) as f64 && r[0] + r[2] > x as f64 && r[1] + r[3] > y as f64
+        };
+        let hide: Vec<_> = colleo_client_core::app::hidden().into_iter().filter(over).collect();
+        self.leave_out(&mut canvas, [x, y], &hide);
+        Ok(canvas)
+    }
+
+    /// Paint what is behind the interface's own windows over them, as the Mac
+    /// app's frames show it: the other windows under each of `hide`, bottom to
+    /// top, from their own pixmaps. Those exist while a compositor runs; where
+    /// one cannot be read the frame stays as it was seen.
+    fn leave_out(&self, canvas: &mut Canvas, at: [i64; 2], hide: &[[f64; 4]]) {
+        if hide.is_empty() || !self.private_ok {
+            return;
+        }
+        let app = std::os::unix::process::parent_id();
+        let behind: Vec<X11Window> = self
+            .x
+            .list()
+            .into_iter()
+            .filter(|w| w.viewable && !w.hidden && w.pid != Some(app))
+            .collect();
+        for r in hide {
+            let [x1, y1] = [r[0].floor() as i64, r[1].floor() as i64];
+            let [x2, y2] = [(r[0] + r[2]).ceil() as i64, (r[1] + r[3]).ceil() as i64];
+            // Where only the desktop's background is behind.
+            let mut part = Canvas::black((x2 - x1).max(0) as u32, (y2 - y1).max(0) as u32);
+            part.fill([0, 0, part.width as i64, part.height as i64], [64, 64, 64]);
+            if behind
+                .iter()
+                .try_for_each(|w| self.lay_window(&mut part, [x1, y1], w))
+                .is_none()
+            {
+                return;
+            }
+            let (w, h) = (part.width, part.height);
+            canvas.paste(
+                &part.rgb,
+                w,
+                h,
+                x1 - at[0],
+                y1 - at[1],
+                [x1 - at[0], y1 - at[1], w as i64, h as i64],
+            );
+        }
+    }
+
+    /// The part of `w`, frame included, that lies on `part`. None when its pixels cannot be read.
+    fn lay_window(&self, part: &mut Canvas, at: [i64; 2], w: &X11Window) -> Option<()> {
+        let c = &self.x.conn;
+        let geo = c.get_geometry(w.frame).ok()?.reply().ok()?;
+        let (fx, fy) = ((w.rect[0] - w.offset[0]) as i64, (w.rect[1] - w.offset[1]) as i64);
+        let (x1, y1) = (fx.max(at[0]), fy.max(at[1]));
+        let x2 = (fx + geo.width as i64).min(at[0] + part.width as i64);
+        let y2 = (fy + geo.height as i64).min(at[1] + part.height as i64);
+        if x2 <= x1 || y2 <= y1 {
+            return Some(());
+        }
+        let visual = c.get_window_attributes(w.frame).ok()?.reply().ok()?.visual;
+        let pixmap = c.generate_id().ok()?;
+        c.composite_name_window_pixmap(w.frame, pixmap).ok()?.check().ok()?;
+        let (sx, sy, sw, sh) = ((x1 - fx) as i16, (y1 - fy) as i16, (x2 - x1) as u16, (y2 - y1) as u16);
+        let see_through = geo.depth == 32 && c.setup().image_byte_order == ImageOrder::LSB_FIRST;
+        let done = if see_through {
+            c.get_image(ImageFormat::Z_PIXMAP, pixmap, sx, sy, sw, sh, !0)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .map(|r| part.lay_over(&r.data, sw as usize * 4, sw as u32, sh as u32, x1 - at[0], y1 - at[1]))
+        } else {
+            self.x.image(pixmap, visual, sx, sy, sw, sh).ok().map(|rgb| {
+                let to = [x1 - at[0], y1 - at[1], sw as i64, sh as i64];
+                part.paste(&rgb, sw as u32, sh as u32, to[0], to[1], to);
+            })
+        };
+        let _ = c.free_pixmap(pixmap);
+        done
     }
 
     /// Paste only the target's own window pixmaps onto a black canvas.
@@ -525,6 +694,21 @@ impl X11Capture {
     }
 }
 
+impl X11Capture {
+    /// Black over the password fields of the app the frame shows.
+    fn cover(&mut self, canvas: &mut Canvas, region: [f64; 4]) -> Result<(), String> {
+        self.covered.clear();
+        let (Some(mask), Some(pid)) = (&self.mask, self.target.map(|t| t.pid).or_else(|| self.x.front())) else {
+            return Ok(());
+        };
+        if pid == std::os::unix::process::parent_id() {
+            return Ok(()); // Colleo's own window, which is not in the frame
+        }
+        self.covered = secure::black_out(canvas, region, &mask.fields(pid, [region[2], region[3]])?.rects);
+        Ok(())
+    }
+}
+
 impl Drop for X11Capture {
     fn drop(&mut self) {
         for (w, damage) in self.redirected.borrow_mut().drain() {
@@ -558,6 +742,10 @@ impl Capture for X11Capture {
         self.x.monitors().get(display.checked_sub(1)? as usize).copied()
     }
 
+    fn covered(&self) -> Vec<[f64; 4]> {
+        self.covered.clone()
+    }
+
     fn windows(&self) -> Vec<WindowInfo> {
         let owned = self.owned();
         // A target window counts as on screen only once the app has drawn
@@ -570,8 +758,13 @@ impl Capture for X11Capture {
         windows::private_infos(&owned, self.target, |frame| tracked && paint.painted(frame))
     }
 
+    fn look(&mut self, display: u32, plan: &CapturePlan, size: [u32; 2]) -> Result<Vec<u8>, String> {
+        Ok(self.grab_canvas(display, plan)?.0.sized(size).rgb)
+    }
+
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let (canvas, owner) = self.grab_canvas(display, plan)?;
+        let (mut canvas, owner) = self.grab_canvas(display, plan)?;
+        self.cover(&mut canvas, plan.region)?;
         let canvas = canvas.fit_width(pixels::frame_width());
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
@@ -599,9 +792,9 @@ impl XTestInput {
         Ok(XTestInput { x })
     }
 
-    fn user_holds_modifier(&self) -> Result<bool, String> {
+    fn modifier_down(&self, ours: &[u32]) -> Result<bool, String> {
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
-        for sym in keysyms::MODIFIERS {
+        for sym in keysyms::MODIFIERS.into_iter().filter(|s| !ours.contains(s)) {
             for (code, _) in self.x.keycodes_for(sym)? {
                 if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
@@ -672,51 +865,45 @@ impl XTestInput {
     }
 }
 
-impl Input for XTestInput {
+impl input::Post for XTestInput {
     fn name(&self) -> &'static str {
         "xtest"
     }
 
-    fn post(
-        &mut self,
-        events: &[PlannedEvent],
-        mode: Mode,
-        target: Option<TargetBinding>,
-    ) -> Result<&'static str, String> {
-        if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
-        }
-        if self.user_holds_modifier()? {
-            return Err("bad_command: the user holds a modifier key".into());
-        }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
+    fn user_holds_modifier(&mut self, ours: &[u32]) -> Result<bool, String> {
+        self.modifier_down(ours)
+    }
+
+    fn op(&mut self, op: Op) -> Result<(), String> {
+        match op {
+            Op::Motion { x, y } => {
+                self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
+            }
+            Op::Button { button, press } => {
+                let kind = if press {
+                    xproto::BUTTON_PRESS_EVENT
+                } else {
+                    xproto::BUTTON_RELEASE_EVENT
+                };
+                self.fake(kind, keysyms::x_button(button), 0, 0)?;
+            }
+            Op::Scroll { x_button, count } => {
+                for _ in 0..count {
+                    self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
                 }
             }
+            Op::Key { keysym, press } => self.key(keysym, press)?,
+            Op::Sleep { ms } => {
+                self.x.conn.flush().map_err(e)?;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
         }
-        self.x.conn.sync().map_err(e)?;
-        Ok("hid-events")
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        self.x.conn.sync().map_err(e)
     }
 }
 
@@ -789,4 +976,82 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+// ------------------------------------------------------------------ shortcuts
+
+/// Caps Lock and Num Lock do not change a shortcut.
+const LOCKS: [u16; 4] = [0, 1 << 1, 1 << 4, 1 << 1 | 1 << 4];
+
+/// Grab `bindings` on the root window from one thread; `pressed` hears each
+/// key go down and up. Returns what could not be bound (another program holds
+/// the same shortcut).
+pub fn grab_shortcuts(bindings: Bindings, pressed: Pressed) -> Vec<String> {
+    let x = match X11::connect() {
+        Ok(x) => x,
+        Err(err) => return vec![format!("shortcuts: {err}")],
+    };
+    let mut problems = Vec::new();
+    let mut bound: Vec<(u8, u16, &'static str)> = Vec::new();
+    for (id, s) in bindings {
+        let code = s
+            .keysym()
+            .and_then(|k| x.keycodes_for(k))
+            .map(|c| c.first().map(|(c, _)| *c));
+        let Ok(Some(code)) = code else {
+            problems.push(format!("{}: this keyboard has no such key", s.trigger()));
+            continue;
+        };
+        let grab = |lock: u16| -> Result<(), String> {
+            x.conn
+                .grab_key(
+                    true,
+                    x.root,
+                    (s.mask() | lock).into(),
+                    code,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(e)?
+                .check()
+                .map_err(e)
+        };
+        if LOCKS.iter().all(|lock| grab(*lock).is_ok()) {
+            bound.push((code, s.mask(), id));
+        } else {
+            for lock in LOCKS {
+                let _ = x.conn.ungrab_key(code, x.root, (s.mask() | lock).into());
+            }
+            problems.push(format!("{}: another program uses this shortcut", s.trigger()));
+        }
+    }
+    if bound.is_empty() {
+        return problems;
+    }
+    let started = std::thread::Builder::new()
+        .name("colleo-shortcuts".into())
+        .spawn(move || {
+            while let Ok(event) = x.conn.wait_for_event() {
+                let Event::KeyPress(k) = event else { continue };
+                let mods = u16::from(k.state) & (1 | 1 << 2 | 1 << 3 | 1 << 6);
+                let Some((code, _, id)) = bound.iter().find(|(c, m, _)| *c == k.detail && *m == mods) else {
+                    continue;
+                };
+                pressed(id, true);
+                // Auto-repeat sends releases that are none, so ask for the key.
+                let down = || -> Option<bool> {
+                    let keys = x.conn.query_keymap().ok()?.reply().ok()?.keys;
+                    Some(keys[(code / 8) as usize] & (1 << (code % 8)) != 0)
+                };
+                while down() == Some(true) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                pressed(id, false);
+                while let Ok(Some(_)) = x.conn.poll_for_event() {} // the repeats
+            }
+        });
+    if let Err(err) = started {
+        problems.push(format!("shortcut thread: {err}"));
+    }
+    problems
 }

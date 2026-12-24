@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Colleo
+Comment=Computer-use agent for your screen: dry run first, asks before it sends
+Exec=colleo-app
+Actions=settings;stop;
+Icon=ai.colleo.app
+Terminal=false
+Categories=Utility;
+Keywords=agent;assistant;automation;
+StartupNotify=true
+StartupWMClass=ai.colleo.app
+
+[Desktop Action settings]
+Name=Settings
+Name[zh_TW]=設定
+Exec=colleo-app --settings
+
+[Desktop Action stop]
+Name=Stop everything
+Name[zh_TW]=全部停止
+Exec=colleo-app --stop

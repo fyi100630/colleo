@@ -1,0 +1,9 @@
+#!/bin/sh
+# Colleo's light browser (light_browser.py), on a Python that has the GTK 3 and WebKitGTK
+# bindings: not always `python3` itself, see packaging/deb/colleo-app.
+here=$(dirname "$(readlink -f "$0")")
+for python in ${COLLEO_PYTHON:-} /usr/bin/python3 /usr/bin/python3.??; do
+    "$python" -I -c "import gi._gi" 2>/dev/null && exec "$python" -I "$here/light_browser.py" "$@"
+done
+echo "error: no Python with the GTK 3 and WebKitGTK bindings (python3-gi, gir1.2-webkit2-4.1)" >&2
+exit 1

@@ -59,6 +59,10 @@ pub struct Stream {
     /// another node in the client's own PipeWire connection, a serial is
     /// never reused. Older portals send none.
     pub serial: Option<u64>,
+    /// How much larger than its crop a window may be drawn (`finer`).
+    pub finer: Option<f64>,
+    /// How many of its units for the pointer go into a point (`per_point`).
+    pub per_point: Option<f64>,
 }
 
 impl Stream {
@@ -72,6 +76,99 @@ impl Stream {
         };
         (w > 0.0 && h > 0.0).then_some([x as f64, y as f64, w, h])
     }
+
+    /// How the pointer gets to the screen point `x y`: the place on this stream
+    /// it is put at, and how far it is moved on from there, in points. The
+    /// portal refuses a place past the stream's size, which it counts in points,
+    /// so on a fine screen of GNOME a part of the way is left.
+    pub fn pointer(&self, x: f64, y: f64) -> ([f64; 2], Option<[f64; 2]>) {
+        let [left, top] = self.position.unwrap_or([0, 0]).map(f64::from);
+        let at = [x - left, y - top];
+        let (Some(by), Some(size)) = (self.per_point.filter(|b| *b > 1.0), self.size) else {
+            return (at, None);
+        };
+        // The compositor rounds to whole points.
+        let reach = |i: usize| at[i].min(((f64::from(size[i]) - 1.0) / by).floor());
+        let put = [reach(0), reach(1)];
+        let rest = [at[0] - put[0], at[1] - put[1]];
+        (put.map(|v| v * by), (rest != [0.0, 0.0]).then_some(rest))
+    }
+
+    /// This stream as large as `frame`, the shown part of a `canvas`: the
+    /// portal's size is that of the whole buffer.
+    pub fn cropped(&self, frame: [u32; 2], canvas: [u32; 2]) -> Stream {
+        let part = |i: usize, all: i32| (f64::from(all) * f64::from(frame[i]) / f64::from(canvas[i].max(1))).round();
+        Stream {
+            size: self.size.map(|[w, h]| [part(0, w) as i32, part(1, h) as i32]),
+            ..self.clone()
+        }
+    }
+}
+
+/// A monitor in GNOME's logical space: where it is, and its scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    pub place: [i32; 2],
+    pub size: [f64; 2],
+    pub scale: f64,
+}
+
+/// GNOME gives the place and size of a monitor's stream in points, and takes
+/// the pointer's place on it in pixels.
+pub fn per_point(stream: &Stream, monitors: &[Monitor]) -> Option<f64> {
+    let own = |m: &&Monitor| stream.source_type != Some(SOURCE_WINDOW) && stream.position == Some(m.place);
+    monitors.iter().find(own).map(|m| m.scale)
+}
+
+/// At a scale such as 1.25 GNOME draws a window twice as fine into a buffer
+/// twice as fine, but an app that draws at exactly 1.25 has its crop counted at
+/// 1.25: the picture goes on past it. By how much, for a stream of `size`.
+pub fn finer(size: [i32; 2], monitors: &[Monitor]) -> Option<f64> {
+    let whole = |m: &&Monitor| {
+        let s = m.scale.ceil();
+        m.scale < s && (0..2).all(|i| (f64::from(size[i]) - m.size[i] * s).abs() <= 2.0)
+    };
+    monitors.iter().find(whole).map(|m| m.scale.ceil() / m.scale)
+}
+
+/// Whether the picture goes on past the `crop` of a `grown` one: outside of a
+/// window its buffer is black. Four bytes a pixel, any order.
+pub fn goes_on(data: &[u8], stride: usize, crop: [u32; 2], grown: [u32; 2]) -> bool {
+    let seen = |x: u32, y: u32| {
+        let at = y as usize * stride + x as usize * 4;
+        data.get(at..at + 3).is_some_and(|p| p.iter().any(|c| *c > 8))
+    };
+    let first = |y: u32| if y < crop[1] { crop[0] } else { 0 };
+    (0..grown[1])
+        .step_by(3)
+        .any(|y| (first(y)..grown[0]).step_by(3).any(|x| seen(x, y)))
+}
+
+/// A window stream's size in logical points. GNOME gives it in pixels: the
+/// monitor's size times how finely that window draws, which is 1, the
+/// monitor's scale, or that rounded up by an app that knows only whole ones.
+/// Not one of these (another desktop): it is taken as it is.
+pub fn logical(size: [i32; 2], monitors: &[Monitor]) -> [i32; 2] {
+    let fits = |m: &Monitor| {
+        [1.0, m.scale, m.scale.ceil()].into_iter().any(|s| {
+            let off = |i: usize| (f64::from(size[i]) - m.size[i] * s).abs();
+            off(0) <= 2.0 && off(1) <= 2.0
+        })
+    };
+    let found = monitors.iter().find(|m| fits(m));
+    found.map_or(size, |m| m.size.map(|v| v.round() as i32))
+}
+
+/// The part of a `canvas`-sized buffer that shows something. GNOME streams a
+/// window in a buffer as large as its monitor, since a stream cannot change
+/// its size and a window can, and says in the buffer's crop which part is the
+/// window. An empty crop or one outside the buffer means all of it.
+pub fn crop([x, y]: [i32; 2], [w, h]: [u32; 2], canvas: [u32; 2]) -> [u32; 4] {
+    let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+    if w == 0 || h == 0 || x >= canvas[0] || y >= canvas[1] {
+        return [0, 0, canvas[0], canvas[1]];
+    }
+    [x, y, w.min(canvas[0] - x), h.min(canvas[1] - y)]
 }
 
 /// The window list a Wayland session can offer: in Private mode the one
@@ -176,6 +273,67 @@ pub fn wait_for_first_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout:
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_window_stream_is_as_large_as_its_monitor_whatever_its_scale() {
+        let m = |w, h, scale| Monitor {
+            place: [0, 0],
+            size: [w, h],
+            scale,
+        };
+        let laptop = [m(1280.0, 800.0, 1.25)];
+        for (pixels, points) in [
+            ([1280, 800], [1280, 800]),
+            ([1600, 1000], [1280, 800]),  // draws at 1.25
+            ([2560, 1600], [1280, 800]),  // draws at 2
+            ([1920, 1080], [1920, 1080]), // no monitor of ours
+        ] {
+            assert_eq!(logical(pixels, &laptop), points);
+        }
+        assert_eq!(finer([2560, 1600], &laptop), Some(1.6));
+        assert_eq!(finer([1600, 1000], &laptop), None);
+        assert_eq!(finer([2560, 1600], &[m(1280.0, 800.0, 2.0)]), None);
+        // 10 x 10 of which the crop says 5 x 5.
+        let mut data = vec![0u8; 400];
+        data[0] = 200;
+        assert!(!goes_on(&data, 40, [5, 5], [10, 10]));
+        data[6 * 40 + 3 * 4 + 1] = 200;
+        assert!(goes_on(&data, 40, [5, 5], [10, 10]));
+        let two = [m(1920.0, 1080.0, 2.0), m(2560.0, 1440.0, 1.0)];
+        assert_eq!(logical([3840, 2160], &two), [1920, 1080]);
+        assert_eq!(logical([2560, 1440], &two), [2560, 1440]);
+        assert_eq!(logical([2560, 1440], &[]), [2560, 1440]);
+        // The window in it: 612 x 549 points drawn twice as fine.
+        let stream = Stream {
+            size: Some(logical([2560, 1600], &laptop)),
+            ..Default::default()
+        };
+        assert_eq!(stream.cropped([1224, 1098], [2560, 1600]).size, Some([612, 549]));
+    }
+
+    #[test]
+    fn the_pointer_goes_in_pixels_on_a_monitor_of_gnome() {
+        let of = |place, scale| Monitor {
+            place,
+            size: [1280.0, 800.0],
+            scale,
+        };
+        let two = [of([0, 0], 1.0), of([1280, 0], 1.25)];
+        let mut stream = Stream {
+            position: Some([1280, 0]),
+            size: Some([1280, 800]),
+            source_type: Some(SOURCE_MONITOR),
+            ..Default::default()
+        };
+        assert_eq!(stream.pointer(1680.0, 80.0), ([400.0, 80.0], None), "another desktop");
+        stream.per_point = per_point(&stream, &two);
+        assert_eq!(stream.pointer(1680.0, 80.0), ([500.0, 100.0], None));
+        // 1200 points are 1500 pixels, past the 1280 it takes: 1023 and on.
+        let far = ([1278.75, 100.0], Some([177.0, 0.0]));
+        assert_eq!(stream.pointer(1280.0 + 1200.0, 80.0), far);
+        stream.source_type = Some(SOURCE_WINDOW);
+        assert_eq!(per_point(&stream, &two), None);
+    }
+
     fn node(id: u32, serial: Option<u64>) -> RemoteNode {
         RemoteNode { id, serial }
     }
@@ -257,6 +415,25 @@ mod tests {
         // Keep logical dimensions on a scaled display.
         stream.size = Some([800, 600]);
         assert_eq!(stream.bounds(frame), Some([-800.0, 10.0, 800.0, 600.0]));
+    }
+
+    #[test]
+    fn a_window_streamed_in_a_buffer_as_large_as_the_monitor_has_its_own_size() {
+        let canvas = [3200, 2000];
+        assert_eq!(crop([0, 0], [1120, 1000], canvas), [0, 0, 1120, 1000]);
+        assert_eq!(crop([3000, 1900], [1120, 1000], canvas), [3000, 1900, 200, 100]);
+        for nothing in [crop([0, 0], [0, 0], canvas), crop([3200, 0], [10, 10], canvas)] {
+            assert_eq!(nothing, [0, 0, 3200, 2000]);
+        }
+        let stream = Stream {
+            size: Some([1600, 1000]), // a display with scale 2
+            source_type: Some(SOURCE_WINDOW),
+            ..Stream::default()
+        };
+        let shown = stream.cropped([1120, 1000], canvas);
+        assert_eq!(shown.bounds(Some([1120, 1000])), Some([0.0, 0.0, 560.0, 500.0]));
+        assert_eq!(stream.cropped(canvas, canvas), stream);
+        assert_eq!(Stream::default().cropped([1120, 1000], canvas), Stream::default());
     }
 
     #[test]
@@ -349,6 +526,8 @@ mod tests {
                 size,
                 source_type: Some(SOURCE_WINDOW),
                 serial: None,
+                finer: None,
+                per_point: None,
             };
             let latest = std::sync::Arc::new(Mutex::new(None::<[u32; 2]>));
             let (tx, rx) = mpsc::channel();
@@ -388,6 +567,8 @@ mod tests {
             size: Some([2560, 1440]),
             source_type: Some(SOURCE_MONITOR),
             serial: None,
+            finer: None,
+            per_point: None,
         };
         assert_eq!(monitor.bounds(None), Some([1920.0, 0.0, 2560.0, 1440.0]));
         let t = TargetBinding { pid: 5, start_time: 6 };
@@ -401,6 +582,8 @@ mod tests {
             size: None,
             source_type: Some(SOURCE_WINDOW),
             serial: None,
+            finer: None,
+            per_point: None,
         };
         assert_eq!(window.bounds(None), None);
         let empty = Stream {

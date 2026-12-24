@@ -1,0 +1,13 @@
+# This profile allows everything and only exists to let the browser Colleo's
+# helpers use (downloaded when the user asks for it) make the user namespace
+# its own sandbox needs (Ubuntu restricts those).
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile colleo-browser @{HOME}/.colleo/browser/engine-*/ardia/lib/ardia/ardia flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/colleo-browser>
+}

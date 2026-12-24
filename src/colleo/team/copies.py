@@ -55,6 +55,13 @@ async def git(folder: Path, *args: str, check=True) -> str:
     return out.decode(errors="replace").strip()
 
 
+async def _me(root: Path) -> list[str]:
+    """Who signs a commit in the user's project: the user, or Colleo when git does not know them."""
+    if await git(root, "config", "user.email", check=False):
+        return []
+    return ["-c", "user.name=Colleo", "-c", "user.email=colleo@localhost.invalid"]
+
+
 def _too_wide(folder: Path) -> bool:
     """The home folder, one above it, or one that holds everything."""
     home = Path.home().resolve()
@@ -106,13 +113,8 @@ async def begin(folder: str | Path) -> Path:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open("a", encoding="utf-8") as f:
             f.write(LITTER + ".env\n.env.*\n")
-        me = (
-            []
-            if await git(root, "config", "user.email", check=False)
-            else ["-c", "user.name=Colleo", "-c", "user.email=colleo@localhost.invalid"]
-        )
         await git(root, "add", "-A")
-        await git(root, *me, "commit", "--quiet", "--allow-empty", "-m", "Start")
+        await git(root, *await _me(root), "commit", "--quiet", "--allow-empty", "-m", "Start")
     return root
 
 
@@ -180,7 +182,7 @@ async def merge(project: Path, commit: str, message: str) -> str:
     ):
         raise CopyError(f"{project.name} is in the middle of another merge; finish that first")
     try:
-        await git(project, "merge", "--no-ff", "--no-edit", "-m", message, commit)
+        await git(project, *await _me(project), "merge", "--no-ff", "--no-edit", "-m", message, commit)
     except CopyError as exc:
         conflicts = (await git(project, "diff", "--name-only", "--diff-filter=U", check=False)).splitlines()
         if await git(project, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False):

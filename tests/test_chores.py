@@ -286,7 +286,15 @@ def test_a_cloned_repo_cannot_pick_the_order(tmp_path, monkeypatch):
     assert Config().paid_fallback == "ask"
 
 
-@pytest.mark.skipif(chores.sys.platform != "darwin", reason="the lock is macOS only")
+def no_lock():
+    if chores.sys.platform == "linux":
+        from colleo.team import lock_linux
+
+        return lock_linux.missing()
+    return "" if chores.sys.platform == "darwin" else "no lock here"
+
+
+@pytest.mark.skipif(bool(no_lock()), reason=no_lock())
 def test_inside_the_lock_only_colleos_tools_start(tmp_path):
     """AGY runs commands without asking in every mode: the system must stop it."""
     import subprocess
@@ -295,19 +303,17 @@ def test_inside_the_lock_only_colleos_tools_start(tmp_path):
 
     from colleo.team import lock
 
-    more = lock.only_tools("/bin/cat")
-
     def run(*argv):
         r = subprocess.run(
-            lock.locked(list(argv), tmp_path, tmp_path, more=more), capture_output=True, timeout=30, input=b""
+            lock.locked(list(argv), tmp_path, tmp_path, tools="/bin/cat"), capture_output=True, timeout=30, input=b""
         )
         return r.returncode
 
     readme = Path(__file__).parents[1] / "README.md"
     assert run("/bin/cat", "/etc/hosts") == 0
-    if str(readme.resolve()).startswith("/Users/"):
+    if str(readme.resolve()).startswith(("/Users/", "/home/")):
         assert run("/bin/cat", str(readme)) != 0  # the user's files
-    assert run("/bin/zsh", "-c", "true") != 0  # another program
+    assert run("/bin/sh", "-c", "true") != 0  # another program
     assert run(sys.executable, "-I", "-m", "colleo", "chore-tools") == 0
 
 

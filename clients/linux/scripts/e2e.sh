@@ -92,4 +92,5 @@ sleep 0.5
 export COLLEO_LINUX_E2E=1
 export COLLEO_FIXTURE_STATUS="$SCRATCH/target.json"
 export COLLEO_OTHER_STATUS="$SCRATCH/other.json"
+cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p colleo-linux --lib xclip
 cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p colleo-linux --test xvfb_e2e -- --nocapture

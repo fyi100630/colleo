@@ -31,14 +31,30 @@ const OFFLINE: &[&str] = &[
 fn company(vendor: &str) -> Option<&'static str> {
     Some(match vendor {
         "openrouter" => "OpenRouter",
+        "colleo" => "Colleo and OpenRouter", // through Colleo's server to a model host
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
-        "anthropic" | "claude" => "Anthropic",
-        "gemini" | "google" | "gemini-live" | "gemini-computer-use" | "antigravity" | "agy" => "Google",
+        "anthropic" | "claude" | "claude-plan" => "Anthropic",
+        "gemini"
+        | "google"
+        | "gemini-live"
+        | "gemini-duplex"
+        | "gemini-computer-use"
+        | "antigravity"
+        | "agy"
+        | "antigravity-live"
+        | "agy-live" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
         "groq" => "Groq",
+        "mistral" => "Mistral",
+        "xai" => "xAI",
+        "moonshot" => "Moonshot AI",
+        "zai" => "Zhipu AI",
+        "together" => "Together AI",
+        "fireworks" => "Fireworks AI",
+        "cerebras" => "Cerebras",
         "jev" | "typesafe" => "TypeSafe",
         _ => return None,
     })
@@ -191,6 +207,16 @@ pub fn recipients(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<St
         .into_iter()
         .map(|(name, _)| name)
         .collect()
+}
+
+/// Adds who the interface's own settings bring in, which the brain does not
+/// report: the models that take over a chore, a live voice model.
+pub fn also(to: &mut Vec<String>, specs: &[String], base_url: &dyn Fn(&str) -> Option<String>) {
+    for name in specs.iter().filter_map(|s| recipient(s, base_url)) {
+        if !to.contains(&name) {
+            to.push(name);
+        }
+    }
 }
 
 /// One line for the start of a run: who receives what.

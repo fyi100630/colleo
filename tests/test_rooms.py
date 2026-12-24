@@ -12,7 +12,7 @@ from colleo.rooms.engine import Machine, Printed, RoomError
 from colleo.rooms.store import Rooms
 from colleo.rooms.tool import RoomTool
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="rooms need macOS")
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="rooms need macOS or Linux")
 
 ENGINE = """#!{python}
 import base64, json, os, shutil, subprocess, sys, threading

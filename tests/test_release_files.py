@@ -30,6 +30,7 @@ RELEASE = [
     "Colleo-macOS.dmg",
     "Colleo-linux-x86_64.AppImage",
     "Colleo-windows-x64.msi",
+    "Colleo-ubuntu-amd64.deb",
     "colleo-sbom.spdx.json",
 ]
 

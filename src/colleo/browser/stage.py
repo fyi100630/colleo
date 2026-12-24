@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sys
 import time
 from collections.abc import Awaitable, Callable
 
@@ -81,6 +82,8 @@ class Stage:
                         await self._ask(
                             "Page.startScreencast", s, format="jpeg", quality=65, maxWidth=WIDTH, maxHeight=HEIGHT
                         )
+                        if sys.platform == "linux":  # else a still page is not painted, and nothing comes
+                            await self._ask("Page.bringToFront", s)
                     elif m.get("method") == "Page.screencastFrame":
                         p, began = m["params"], time.monotonic()
                         self.size = p["metadata"]["deviceWidth"], p["metadata"]["deviceHeight"]

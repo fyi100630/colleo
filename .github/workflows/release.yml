@@ -3,6 +3,7 @@
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Colleo-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Colleo-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
+#   Colleo-ubuntu-amd64.deb       clients/linux/packaging/build-deb.sh
 #   Colleo-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
 # The DMG is ad-hoc signed and not notarized until five secrets exist in the
@@ -204,6 +205,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Built on the oldest Ubuntu it runs on: its libraries come from the build machine.
+  deb:
+    name: deb
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System packages (PipeWire headers, clang, dpkg-dev)
+        run: |
+          { grep -rls 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev clang file dpkg-dev
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the Ubuntu package
+        run: |
+          clients/linux/packaging/build-deb.sh
+          mkdir -p out
+          cp .scratch/deb/colleo_*_amd64.deb out/Colleo-ubuntu-amd64.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-deb
+          path: out/Colleo-ubuntu-amd64.deb
+          if-no-files-found: error
+          retention-days: 7
+
   msi:
     name: msi
     needs: version
@@ -246,7 +278,7 @@ jobs:
 
   release:
     name: draft-release
-    needs: [version, dmg, appimage, msi]
+    needs: [version, dmg, appimage, deb, msi]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

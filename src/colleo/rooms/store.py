@@ -14,13 +14,14 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import CLOSED, LEVELS, LOCAL, disks, home
+from . import CLOSED, LEVELS, LOCAL, disks, home, podman
 from .door import USUAL, Door, at_home, host_of
 from .engine import Machine, RoomError
 
@@ -156,6 +157,8 @@ class Rooms:
 
     def disk_used(self, room: Room) -> int:
         """Bytes really taken: the disk of a room is mostly holes."""
+        if sys.platform == "linux" and room.kind != VM:
+            return podman.used(self._dir(room.id))
         try:
             return self.disk(room).stat().st_blocks * 512
         except OSError:
@@ -177,6 +180,8 @@ class Rooms:
         kind = kind or SANDBOX
         if kind not in (SANDBOX, VM):
             raise RoomError(f"kind is {SANDBOX} or {VM}")
+        if kind == VM and not self.vms():
+            raise RoomError("virtual machines need a Mac; use a sandbox")
         cpus, memory, disk = size(spec or have["size"])
         if kind == VM:
             image = disks.address(image)
@@ -193,6 +198,10 @@ class Rooms:
         )
         self.save(room)
         return room
+
+    def vms(self) -> bool:
+        """Whether this computer runs whole virtual machines too."""
+        return ((self._program() if self._program else None) or {}).get("vms", True)
 
     def _fits(self, cpus: int, memory: int, taken: int = 0) -> None:
         cores, most = machine_limits()
@@ -258,7 +267,7 @@ class Rooms:
                 door = self.doors[room.id] = Door(folder / "d", room.level, room.allowed, ask)
                 await door.start()
                 about |= {"door": str(door.path), "doorProgram": files["door"]}
-            m = self.machines[room.id] = Machine(Path(files["program"]), about, says)
+            m = self.machines[room.id] = Machine(Path(files["program"]), about, says, files.get("args", ()))
             await m.start()
         except BaseException:
             await self._off(room)
@@ -296,6 +305,11 @@ class Rooms:
 
     async def delete(self, room: Room) -> None:
         await self.off(room)
+        if sys.platform == "linux":
+            try:
+                await asyncio.to_thread(podman.forget, self.root, room.id)
+            except OSError as exc:
+                raise RoomError(str(exc)) from None
         shutil.rmtree(self._dir(room.id), ignore_errors=True)
         self.changed()
 

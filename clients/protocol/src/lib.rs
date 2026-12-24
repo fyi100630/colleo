@@ -267,6 +267,16 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// false: never ask before sending, deleting or paying. Only the app that
+    /// started the brain turns it off. Absent in the headless clients.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub confirmations: Option<bool>,
+    /// false: the brain reads no app or folder notes.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub app_notes: Option<bool>,
+    /// The virtual colleague this session does an app for (team.desk).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colleague: Option<String>,
     /// The owner proof of a client whose launcher started the brain: a
     /// fresh nonce and HMAC-SHA256(token, "colleo owner app\n" + nonce).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,6 +356,9 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// What Space or Return would press, for the brain's safety gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<brain::AxFocus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -457,6 +470,18 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Act on the element through accessibility or not at all (`ax_focus_failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_only: Option<bool>,
+    /// For `copy X Y W H`: that part of the frame, cut by the brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Cutout>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Cutout {
+    /// Base64.
+    pub png: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

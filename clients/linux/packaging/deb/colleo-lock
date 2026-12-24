@@ -1,0 +1,12 @@
+# This profile allows everything and only exists to let the sandbox Colleo's
+# colleagues work in make its user namespace (Ubuntu restricts those).
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile colleo-lock /usr/lib/colleo/lock flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/colleo-lock>
+}

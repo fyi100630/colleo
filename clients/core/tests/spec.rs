@@ -97,6 +97,9 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            confirmations: None,
+            app_notes: None,
+            colleague: None,
             owner_nonce: Some("0123456789abcdef".repeat(4)),
             owner_proof: Some("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349".into()),
         },
@@ -160,6 +163,12 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            ax_focus: Some(brain::AxFocus {
+                role: "button".into(),
+                title: "Send".into(),
+                context: Some("Send now?".into()),
+                after_cmd: Some("c1".into()),
+            }),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };

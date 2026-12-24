@@ -2,6 +2,7 @@
 """Make the files of a Mac release from dist/Colleo.dmg, signed with the update key.
 
     python3 scripts/sign_release.py            dist/release/ (for GitHub) and dist/download/ (for the website)
+    python3 scripts/sign_release.py --deb F    the signed manifest for the Ubuntu package F, into dist/release/
     python3 scripts/sign_release.py --new-key  once: make the update key
 
 The private half of the key is only in this Mac's keychain ("Colleo update
@@ -107,5 +108,42 @@ def release() -> None:
     print(f"v{version}, {len(data) / 1e6:.0f} MB, {digest}")
 
 
+def release_deb(deb: Path) -> None:
+    """The Ubuntu app's updates: a manifest of its own, so installed Mac copies never read it."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    key = private_key()
+    if key is None:
+        raise SystemExit("The update key is not in this keychain.")
+    data = deb.read_bytes()
+    manifest = json.dumps(
+        {
+            "schema": 1,
+            "version": version,
+            "tag": f"v{version}",
+            "published": datetime.date.today().isoformat(),
+            "notes_url": f"https://github.com/{update.FEED_REPO}/releases/tag/v{version}",
+            "assets": {
+                "ubuntu-amd64": {
+                    "name": "Colleo-ubuntu-amd64.deb",
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                }
+            },
+        },
+        indent=2,
+    ).encode()
+    signature = base64.b64encode(key.sign(manifest)) + b"\n"
+    update.verify_signature(manifest, signature, update.load_keys())
+    update.parse_manifest(manifest)
+    out = ROOT / "dist/release"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / update.DEB_MANIFEST_NAME).write_bytes(manifest)
+    (out / (update.DEB_MANIFEST_NAME + ".sig")).write_bytes(signature)
+    print(f"v{version}, {len(data) / 1e6:.0f} MB, for the Ubuntu app")
+
+
 if __name__ == "__main__":
-    new_key() if "--new-key" in sys.argv else release()
+    if "--deb" in sys.argv:
+        release_deb(Path(sys.argv[sys.argv.index("--deb") + 1]))
+    else:
+        new_key() if "--new-key" in sys.argv else release()

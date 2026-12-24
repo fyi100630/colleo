@@ -16,6 +16,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -33,7 +34,30 @@ SOURCES = {
     "opera": ("Opera", "com.operasoftware.Opera", "Opera"),
     "chromium": ("Chromium", "Chromium", "Chromium"),
 }
+# On Linux: the folders in the home folder (a package, a snap, a Flatpak), and
+# the name of the key in the keyring.
+SOURCES_LINUX = {
+    "chrome": ("Google Chrome", (".config/google-chrome", ".var/app/com.google.Chrome/config/google-chrome"), "chrome"),
+    "brave": (
+        "Brave",
+        (
+            ".config/BraveSoftware/Brave-Browser",
+            "snap/brave/current/.config/BraveSoftware/Brave-Browser",
+            ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
+        ),
+        "brave",
+    ),
+    "edge": ("Microsoft Edge", (".config/microsoft-edge", ".var/app/com.microsoft.Edge/config/microsoft-edge"), "chromium"),
+    "vivaldi": ("Vivaldi", (".config/vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi"), "chrome"),
+    "opera": ("Opera", (".config/opera", "snap/opera/current/.config/opera"), "chromium"),
+    "chromium": (
+        "Chromium",
+        (".config/chromium", "snap/chromium/common/chromium", ".var/app/org.chromium.Chromium/config/chromium"),
+        "chromium",
+    ),
+}  # fmt: skip
 MAX_SITES = 300
+LINUX = sys.platform == "linux"
 _EPOCH = 11_644_473_600  # Chromium counts from 1601
 _SAME_SITE = {0: "None", 1: "Lax", 2: "Strict"}
 _SECOND = {"co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "idv"}
@@ -45,6 +69,17 @@ class SignInError(RuntimeError):
 
 def support() -> Path:
     return Path.home() / "Library" / "Application Support"
+
+
+def _places() -> list[tuple[str, str, Path, str]]:
+    """(id, name, folder, name of its key) of every browser that could be here."""
+    if LINUX:
+        return [
+            (key if i == 0 else f"{key}-{i}", name, Path.home() / folder, service)
+            for key, (name, folders, service) in SOURCES_LINUX.items()
+            for i, folder in enumerate(folders)
+        ]
+    return [(key, name, support() / folder, service) for key, (name, folder, service) in SOURCES.items()]
 
 
 def site(host: str) -> str:
@@ -75,8 +110,7 @@ def _profile_name(base: Path, folder: str) -> str:
 
 def sources() -> list[dict]:
     out = []
-    for key, (name, folder, _) in SOURCES.items():
-        base = support() / folder
+    for key, name, base, _ in _places():
         stores = _stores(base)
         for profile, _file in stores:
             label = f"{name} ({_profile_name(base, profile)})" if len(stores) > 1 else name
@@ -86,10 +120,10 @@ def sources() -> list[dict]:
 
 def _find(source: str) -> tuple[Path, str]:
     key, _, profile = source.partition("/")
-    if key in SOURCES:
-        for folder, file in _stores(support() / SOURCES[key][1]):
+    for one, _, base, service in _places():
+        for folder, file in _stores(base) if one == key else ():
             if folder == profile:
-                return file, SOURCES[key][2]
+                return file, service
     raise SignInError("That browser was not found on this Mac.")
 
 
@@ -122,6 +156,8 @@ def sites(source: str) -> list[dict]:
 
 def _key(service: str) -> bytes:
     """macOS shows its own question here, naming the key."""
+    if LINUX:
+        return _derive(_from_keyring(service))
     p = subprocess.run(
         ["/usr/bin/security", "find-generic-password", "-w", "-s", f"{service} Safe Storage"],
         stdin=subprocess.DEVNULL,
@@ -132,11 +168,43 @@ def _key(service: str) -> bytes:
     return hashlib.pbkdf2_hmac("sha1", p.stdout.strip(), b"saltysalt", 1003, 16)
 
 
+def _derive(secret: bytes) -> bytes:
+    """As Chromium does it on Linux."""
+    return hashlib.pbkdf2_hmac("sha1", secret, b"saltysalt", 1, 16)
+
+
+_KEYRING = """
+import sys, gi
+gi.require_version("Secret", "1")
+from gi.repository import Secret
+schema = Secret.Schema.new("chrome_libsecret_os_crypt_password_v2", Secret.SchemaFlags.DONT_MATCH_NAME,
+                           {"application": Secret.SchemaAttributeType.STRING})
+sys.stdout.write(Secret.password_lookup_sync(schema, {"application": sys.argv[1]}, None) or "")
+"""
+
+
+def _from_keyring(service: str) -> bytes:
+    """GNOME asks for the password itself when the keyring is locked. Without a
+    key there, what is sealed with it stays closed."""
+    try:
+        p = subprocess.run(
+            ["/usr/bin/python3", "-I", "-c", _KEYRING, service],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SignInError("The keyring did not hand over the key of that browser, so nothing was copied.") from exc
+    if p.returncode != 0:
+        raise SignInError("The keyring did not hand over the key of that browser, so nothing was copied.")
+    return p.stdout.strip()
+
+
 def _open(value: bytes, key: bytes, host: str, version: int) -> str | None:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives.padding import PKCS7
 
-    if value[:3] != b"v10":
+    if LINUX and value[:3] == b"v10":
+        key = _derive(b"peanuts")  # sealed for a computer without a keyring
+    elif value[:3] != (b"v11" if LINUX else b"v10"):
         return None
     try:
         d = Cipher(algorithms.AES(key), modes.CBC(b" " * 16)).decryptor()

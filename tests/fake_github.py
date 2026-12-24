@@ -30,6 +30,7 @@ NAMES = {
     "macos-arm64": "Colleo-macOS.dmg",
     "windows-x64": "Colleo-windows-x64.msi",
     "linux-x86_64": "Colleo-linux-x86_64.AppImage",
+    "ubuntu-amd64": "Colleo-ubuntu-amd64.deb",
 }
 
 
@@ -99,11 +100,12 @@ def write_release(
         (d / NAMES[plat]).write_bytes(data)
     if manifest is None:
         manifest = (json.dumps(manifest_for(version, files, team_id), indent=2) + "\n").encode()
-    (d / MANIFEST).write_bytes(manifest)
+    named = "colleo-update-ubuntu.json" if "ubuntu-amd64" in files else MANIFEST
+    (d / named).write_bytes(manifest)
     if signature is None and private_raw is not None:
         signature = sign(private_raw, manifest)
     if signature is not None:
-        (d / (MANIFEST + ".sig")).write_bytes(signature)
+        (d / (named + ".sig")).write_bytes(signature)
     listing = root / "releases.json"
     releases = json.loads(listing.read_text()) if listing.exists() else []
     releases = [r for r in releases if r["tag_name"] != tag]

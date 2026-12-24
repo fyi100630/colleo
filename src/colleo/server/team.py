@@ -841,7 +841,7 @@ class TeamHub:
     async def _command(self, o, command: str) -> str:
         """A command the user allowed, word for word, as the user."""
         p = await asyncio.create_subprocess_exec(
-            "/bin/zsh",
+            lock.SHELL,
             "-lc",
             command,
             cwd=o.project.folder,

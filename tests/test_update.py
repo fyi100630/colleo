@@ -121,6 +121,17 @@ def test_no_build_for_platform(gh, feed_dir, key):
     assert out["status"] == "no_build"
 
 
+def test_the_ubuntu_package_has_a_manifest_of_its_own(gh, feed_dir, key):
+    """Copies that know no such platform would refuse a manifest that names it."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    assert update.check("0.2.0", "ubuntu-amd64", feed(gh, keys))["status"] == "up_to_date"
+    write_release(feed_dir, "0.4.0", {"ubuntu-amd64": DMG}, priv)
+    out = update.check("0.2.0", "ubuntu-amd64", feed(gh, keys))
+    assert (out["status"], out["version"], out["asset"]["name"]) == ("available", "0.4.0", "Colleo-ubuntu-amd64.deb")
+    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["version"] == "0.3.0"
+
+
 # --------------------------------------------------------------- signature
 def test_invalid_signature_refused(gh, feed_dir, key):
     priv, keys = key

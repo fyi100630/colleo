@@ -14,10 +14,11 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from . import home
+from . import home, podman
 
 FREE_GB = 6
 ENGINE, KERNEL = "engine", "kernel"
+FIRST_IMAGE = 30_000_000  # bytes, about: on Linux nothing else is fetched
 
 
 class InstallError(RuntimeError):
@@ -30,6 +31,8 @@ def pins() -> dict:
 
 def why_not() -> str:
     """Why this computer cannot run rooms, or ""."""
+    if sys.platform == "linux":
+        return podman.why_not()
     if sys.platform != "darwin" or platform.machine() != "arm64":
         return "Sandboxes need a Mac with Apple silicon."
     if int(platform.mac_ver()[0].partition(".")[0] or 0) < 26:
@@ -45,6 +48,8 @@ def folder(part: str, root: Path | None = None) -> Path:
 
 def files(root: Path | None = None) -> dict | None:
     """Where the parts are, or None when one is missing."""
+    if sys.platform == "linux":
+        return podman.files(root or home())
     p = pins()
     engine = Path(os.environ["COLLEO_ROOM_ENGINE"]) if "COLLEO_ROOM_ENGINE" in os.environ else folder(ENGINE, root)
     kernel = Path(os.environ["COLLEO_ROOM_KERNEL"]) if "COLLEO_ROOM_KERNEL" in os.environ else folder(KERNEL, root)
@@ -55,6 +60,8 @@ def files(root: Path | None = None) -> dict | None:
 
 
 def to_download(root: Path | None = None) -> int:
+    if sys.platform == "linux":
+        return 0 if podman.files(root or home()) else FIRST_IMAGE
     return sum(pins()[p]["size"] for p in (ENGINE, KERNEL) if not folder(p, root).is_dir())
 
 
@@ -69,6 +76,13 @@ def install(progress: Callable[[float], None] = lambda _: None, root: Path | Non
     root.chmod(0o700)
     if shutil.disk_usage(root).free < FREE_GB << 30:
         raise InstallError(f"Sandboxes need {FREE_GB} GB of free disk space.")
+    if sys.platform == "linux":
+        from .store import IMAGE
+
+        try:
+            return podman.install(root, IMAGE, progress)
+        except OSError as exc:
+            raise InstallError(str(exc)) from exc
     todo = [p for p in (ENGINE, KERNEL) if not folder(p, root).is_dir()]
     total, got = sum(pins()[p]["size"] for p in todo) or 1, 0
 
@@ -112,6 +126,8 @@ def _take(file: Path, wanted: dict[str, str], out: Path) -> None:
 def remove(root: Path | None = None) -> None:
     """The programs and the images. The rooms themselves stay until the user deletes them."""
     root = root or home()
+    if sys.platform == "linux":
+        return podman.remove(root)
     for part in (ENGINE, KERNEL):
         for old in root.glob(f"{part}-*"):
             shutil.rmtree(old, ignore_errors=True)

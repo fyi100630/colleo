@@ -2,7 +2,9 @@
 # Build Colleo-x86_64.AppImage: the Linux client plus the brain on a
 # standalone CPython, in one file. Builds only; never uploads or publishes.
 #
-#   clients/linux/packaging/build-appimage.sh [--no-pipewire]
+#   clients/linux/packaging/build-appimage.sh [--no-pipewire] [--appdir-only]
+#
+# --appdir-only stops before the AppImage: build-deb.sh packages the same AppDir.
 #
 # Linux x86_64 only. Needs: cargo (pinned toolchain), libpipewire-0.3-dev and
 # clang (unless --no-pipewire), curl, sha256sum, tar, file. Every download is
@@ -17,7 +19,17 @@ OUT="$ROOT/.scratch/appimage"
 CACHE="$OUT/cache"
 APPDIR="$OUT/Colleo.AppDir"
 FEATURES="--features pipewire"
-[ "${1:-}" = "--no-pipewire" ] && FEATURES=""
+APPDIR_ONLY=""
+for arg in "$@"; do
+  case "$arg" in
+    --no-pipewire) FEATURES="" ;;
+    --appdir-only) APPDIR_ONLY=1 ;;
+    *)
+      echo "unknown argument $arg" >&2
+      exit 2
+      ;;
+  esac
+done
 
 if [ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]; then
   echo "build-appimage.sh runs on Linux x86_64 only" >&2
@@ -28,6 +40,8 @@ fi
 PYTHON="cpython-3.12.16+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz|https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz|6774c7f49ee21c1723f7ac91961a5bf9f3ee3ae6e4d82ff58bd358958b546461"
 TOOL="appimagetool-1.9.1-x86_64.AppImage|https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage|ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 RUNTIME="runtime-20251108-x86_64|https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64|2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+SPA_HEADERS="libspa-0.2-dev_1.0.5-1_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/libspa-0.2-dev_1.0.5-1_amd64.deb|6c99d162e23e13cacf8bc3edc312c60545281078398e52e34dc5ebb4209649dc"
+PIPEWIRE_HEADERS="libpipewire-0.3-dev_1.0.5-1_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/libpipewire-0.3-dev_1.0.5-1_amd64.deb|c0b34ed6a34391a94c0711966dbea9b6b5a98758d88813824c05d6662e0b60c9"
 
 fetch() { # spec -> prints the verified local path
   local name url sum
@@ -53,6 +67,18 @@ CARGO_HOME_DIR=${CARGO_HOME:-$HOME/.cargo}
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build-home --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$ROOT=/colleo"
 # Its own target dir: other RUSTFLAGS would rebuild the normal one.
 export CARGO_TARGET_DIR="$OUT/target"
+# Ubuntu 22.04's PipeWire headers are too old for the Rust crate; its library has
+# all that is used here. So those of 24.04 are read, and 22.04's own is linked.
+if [ -n "$FEATURES" ] && ! pkg-config --atleast-version=1.0 libpipewire-0.3; then
+  mkdir -p "$OUT/headers"
+  for spec in "$SPA_HEADERS" "$PIPEWIRE_HEADERS"; do
+    dpkg-deb -x "$(fetch "$spec")" "$OUT/headers"
+  done
+  for pc in libspa-0.2 libpipewire-0.3; do
+    sed "s|^includedir=.*|includedir=$OUT/headers/usr/include|" "$(pkg-config --variable=pcfiledir $pc)/$pc.pc" >"$OUT/headers/$pc.pc"
+  done
+  export PKG_CONFIG_PATH="$OUT/headers"
+fi
 # shellcheck disable=SC2086
 cargo build --locked --release --manifest-path "$ROOT/clients/Cargo.toml" -p colleo-linux $FEATURES
 
@@ -97,6 +123,11 @@ if [ -n "$LEAKS" ]; then
   exit 1
 fi
 echo "clean: no $HOME or $ROOT in the client, the brain or its metadata"
+
+if [ -n "$APPDIR_ONLY" ]; then
+  echo "built $APPDIR (no AppImage)"
+  exit 0
+fi
 
 echo "6/6 AppImage"
 TOOL_PATH=$(fetch "$TOOL")

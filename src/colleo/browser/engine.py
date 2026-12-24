@@ -20,7 +20,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import WEBKIT, core, home, port, save_settings, settings
+from . import WEBKIT, core, home, linux, port, save_settings, settings
 from .install import ENGINE, KIT, program, webkit_program
 
 try:
@@ -32,6 +32,7 @@ HIDDEN, SHOWN, SIGN_IN, IMPORT = "hidden", "shown", "sign-in", "import"
 PRIVATE = (SIGN_IN, IMPORT)  # the user alone: no helper can see or steer it
 QUIET = {"DO_NOT_TRACK": "1", "ARDIA_TELEMETRY": "0"}
 START_S = 30  # the first start of Ardia sets up its folder
+BUSY_S = 15
 
 
 class EngineBusy(RuntimeError):
@@ -76,7 +77,9 @@ class Engine:
         pid = s.get("pid")
         if not isinstance(pid, int):
             return None
-        out = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+        out = subprocess.run(
+            ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout
         # "profile" was the folder of the plain Chromium before Ardia.
         ours = [f"{self.root} "] if s.get("core") == WEBKIT else [str(self.data), str(self.root / "profile")]
         return s if any(x in out for x in ours) else None
@@ -104,8 +107,22 @@ class Engine:
         except (OSError, ValueError, KeyError):
             return None
 
+    def _answers(self) -> bool:
+        """A browser that has much to do can take seconds to answer. It is not
+        gone: to start it again would lose every page that is open in it."""
+        end = time.monotonic() + BUSY_S
+        while self.running() is not None:
+            if self.address():
+                return True
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.2)
+        return False
+
     def _holds_port(self, pid: int) -> bool:
         """Another program could sit on that port and play the browser."""
+        if sys.platform == "linux":
+            return linux.listens(pid, port(self.root))
         p = f"-iTCP:{port(self.root)}"
         out = subprocess.run(
             ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), p, "-sTCP:LISTEN", "-t"], capture_output=True
@@ -127,7 +144,10 @@ class Engine:
         if how != IMPORT:  # Ardia's first steps offer the import
             argv.append("--no-onboarding")
         if how not in PRIVATE:  # nobody can steer it while the user types a password
-            argv += ["--remote-debugging-port", str(p)]
+            # On Linux Chromium itself reads this, and only in one word.
+            argv += [f"--remote-debugging-port={p}"] if sys.platform == "linux" else ["--remote-debugging-port", str(p)]
+        if sys.platform == "linux":  # the same key with and without a window, and no question from the keyring
+            argv.append("--password-store=basic")
         for u in urls:
             argv += ["--open-url", u]
         ready = lambda pid: self.address() and self._holds_port(pid)  # noqa: E731
@@ -172,7 +192,9 @@ class Engine:
     def forget_webkit(self) -> None:
         """WebKit keeps its files in the user's Library, under a number."""
         store, exe = settings(self.root).get("store"), webkit_program()
-        if store and exe:
+        if sys.platform == "linux":  # there they are beside the rest
+            shutil.rmtree(self.root / "webkit", ignore_errors=True)
+        elif store and exe:
             subprocess.run(
                 [str(exe), "--forget", "--store", store], stdin=subprocess.DEVNULL, capture_output=True, timeout=30
             )
@@ -208,6 +230,14 @@ class Engine:
         env = {
             k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "DISPLAY")
         } | more
+        screen = None
+        if sys.platform == "linux":
+            env |= linux.session()
+            # Chromium has a window nobody may see, so it is on a screen of its own. WebKit needs none.
+            screened = self.core == WEBKIT and (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+            if how == HIDDEN and not screened:
+                screen = linux.Screen(self.root)
+                env = {k: v for k, v in env.items() if k not in linux.SESSION} | screen.env
         end = time.monotonic() + START_S
         if how != HIDDEN and self.core != WEBKIT and sys.platform == "darwin":
             pid, ended = self._open(argv, more, end), lambda: self.running() is None
@@ -222,10 +252,13 @@ class Engine:
                     start_new_session=True,
                 )
             pid, ended = proc.pid, lambda: proc.poll() is not None
-        self._file.write_text(json.dumps({"pid": pid, "how": how, "core": self.core}), encoding="utf-8")
+        on = {"screen": screen.proc.pid} if screen is not None else {}
+        self._file.write_text(json.dumps({"pid": pid, "how": how, "core": self.core} | on), encoding="utf-8")
         while how not in PRIVATE and not ready(pid):
             if ended() or time.monotonic() > end:
                 self._stop()
+                if screen is not None:
+                    screen.end()
                 raise EngineBusy("Colleo's browser did not start. Remove and install it again in Settings.")
             time.sleep(0.1)
 
@@ -267,6 +300,8 @@ class Engine:
                     time.sleep(0.05)
                 if self.running() is None:
                     break
+        if (screen := self._state().get("screen")) and sys.platform == "linux":
+            linux.end_screen(screen, self.root)  # not every Xvfb ends by itself
         self._file.unlink(missing_ok=True)
 
     def _let_go(self) -> None:
@@ -293,7 +328,7 @@ class Engine:
 
     @staticmethod
     def _is(pid: int, command: str) -> bool:
-        ps = ["/bin/ps", "-o", "command=", "-p", str(pid)]
+        ps = ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)]
         return subprocess.run(ps, capture_output=True, text=True).stdout.startswith(command)
 
     def ensure_now(self) -> int | None:
@@ -304,7 +339,7 @@ class Engine:
                 raise EngineBusy(
                     "The user is signing in to websites in this browser now. Go on without it, or try later."
                 )
-            if not s or s.get("core", self.core) != self.core or not self.address():
+            if not s or s.get("core", self.core) != self.core or not self._answers():
                 self._stop()
                 self._start(HIDDEN, [])
             return port(self.root)

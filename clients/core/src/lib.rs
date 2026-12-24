@@ -6,19 +6,23 @@
 //! `colleo-linux` crates add the real capture, accessibility and input
 //! backends behind the traits in [`backend`].
 
+pub mod app;
 pub mod backend;
 pub mod consent;
 pub mod disclosure;
 pub mod fakes;
+pub mod hands;
 pub mod lines;
 pub mod media;
 pub mod owner;
 pub mod plan;
 pub mod privacy;
 pub use colleo_protocol as protocol;
+pub mod reflex;
 pub mod runner;
 pub mod safety;
 pub mod session;
+pub mod strokes;
 pub mod transport;
 
 pub use session::{Client, ClientConfig};

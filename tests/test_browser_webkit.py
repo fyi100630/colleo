@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,12 +24,30 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = next(
     (
         p
-        for p in (ROOT / "app/.build/out/Products/Debug/colleo-webkit", ROOT / "app/.build/debug/colleo-webkit")
-        if p.is_file()
+        for p in (
+            ROOT / "app/.build/out/Products/Debug/colleo-webkit",
+            ROOT / "app/.build/debug/colleo-webkit",
+            ROOT / "clients/linux/app/colleo-webkit",
+        )
+        if p.is_file() and (sys.platform == "linux") == ("clients" in p.parts)
     ),
     None,
 )
-webkit = pytest.mark.skipif(sys.platform != "darwin" or PROGRAM is None, reason="the WebKit program was not built")
+
+
+PYTHON = os.environ.get("COLLEO_PYTHON", "/usr/bin/python3")  # the system's, which has WebKitGTK
+
+
+def runs():
+    """On Linux it needs WebKitGTK and a screen, one nobody sees included."""
+    if sys.platform != "linux":
+        return sys.platform == "darwin" and PROGRAM is not None
+    ask = "import gi; [gi.require_version(*x) for x in (('Gtk', '3.0'), ('WebKit2', '4.1'))]"
+    has = os.path.exists(PYTHON) and not subprocess.run([PYTHON, "-c", ask], capture_output=True).returncode
+    return has and bool(os.environ.get("DISPLAY") or shutil.which("Xvfb"))
+
+
+webkit = pytest.mark.skipif(not runs(), reason="the WebKit program was not built, or cannot run here")
 
 
 def system(**k):
@@ -187,3 +206,54 @@ def test_no_hidden_browser_stays_when_colleo_quits(home):
     finally:
         p.kill()
         p.stdout.close()
+
+
+class Embeds(Pages):
+    def do_GET(self):
+        port = self.server.server_address[1]
+        pages = {
+            "/": f"<title>t</title><p>outside</p><iframe src='http://localhost:{port}/in' width=400 height=200></iframe>",
+            "/in": "<p>inside</p><form action=/sent><input aria-label=Word name=q><button>Go</button></form>",
+        }
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(pages.get(self.path, "<p>it arrived</p>").encode())
+
+
+@webkit
+@pytest.mark.skipif(sys.platform != "linux", reason="only there embedded pages ask for their work themselves")
+def test_a_page_of_another_website_inside_a_page_works_too(home):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Embeds)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    async def go():
+        async def ask(_):
+            return True
+
+        w = Web(Browsers(), "s", ask)
+        out = (await w.run([f"open http://127.0.0.1:{server.server_address[1]}/", "look"]))["text"]
+        assert 'textbox "Word" [ref=f1e1]' in out
+        out = (await w.run(['fill @f1e1 "Anna"', "press Enter", "read"]))["text"]
+        assert "outside" in out and "it arrived" in out
+
+    try:
+        asyncio.run(go())
+    finally:
+        engine.Engine().stop_now()
+        server.shutdown()
+
+
+@webkit
+@pytest.mark.skipif(sys.platform != "linux", reason="only there it needs a screen")
+def test_without_a_screen_it_brings_one_and_takes_it_away(home, monkeypatch):
+    for k in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(k, raising=False)
+    if shutil.which("Xvfb") is None:
+        pytest.skip("needs the package xvfb")
+    e = engine.Engine()
+    e.ensure_now()
+    screen = e._state()["screen"]
+    assert Path(f"/proc/{screen}").exists()
+    e.stop_now()
+    assert not Path(f"/proc/{screen}").exists()

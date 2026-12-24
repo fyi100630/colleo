@@ -66,6 +66,14 @@ class Protocol:
         await self.ws.close()
 
     async def call(self, method: str, session: str | None = None, **params) -> dict:
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            return await self._call(method, session, params)
+        except ConnectionClosed as exc:  # not an OSError: it would end the whole task
+            raise ConnectionError("Colleo's browser closed the connection. Try again.") from exc
+
+    async def _call(self, method: str, session: str | None, params: dict) -> dict:
         """The answer; {"error"} when it was refused. Requests of a page that
         is held (see _on_page) are answered with an empty page meanwhile."""
         self.n += 1

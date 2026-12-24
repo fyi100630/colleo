@@ -132,7 +132,11 @@ fn xvfb_end_to_end() {
     );
 
     // 4. Accessibility: the target only; the password is never listed.
-    let mut ax = AtspiAx::new(DbusSource::connect().unwrap(), Box::new(ProcProbe));
+    let mut ax = AtspiAx::new(
+        DbusSource::connect().unwrap(),
+        Box::new(ProcProbe),
+        Some(Box::new(|_, _| Some(colleo_linux::atspi::Layout::screen(vec![])))),
+    );
     let size = [canvas.width, canvas.height];
     let tree = ax.tree(target, plan.region, size).unwrap();
     let (table, _) = element_table(&tree, target, size);
@@ -175,7 +179,7 @@ fn xvfb_end_to_end() {
     let (mut monitor, tx) = ChannelMonitor::new();
     start_monitor(tx).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let mut xtest = XTestInput::new(X11::connect().unwrap()).unwrap();
+    let mut xtest = colleo_linux::input::SystemInput::new(XTestInput::new(X11::connect().unwrap()).unwrap());
     let esc = [
         PlannedEvent::KeyDown { key: "escape".into() },
         PlannedEvent::KeyUp { key: "escape".into() },

@@ -132,6 +132,8 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// The app asks its user and sends the answer itself.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

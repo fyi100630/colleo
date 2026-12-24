@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Colleo</vendor>
+  <vendor_url>https://github.com/chengmatt416/colleo</vendor_url>
+  <action id="ai.colleo.app.update">
+    <description>Install a Colleo update</description>
+    <description xml:lang="zh_TW">安裝 Colleo 更新</description>
+    <message>Colleo wants to install its update. Its signature was checked.</message>
+    <message xml:lang="zh_TW">Colleo 要安裝更新，簽章已經檢查過。</message>
+    <icon_name>ai.colleo.app</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/colleo/update</annotate>
+  </action>
+</policyconfig>

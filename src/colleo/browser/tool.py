@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from . import ARDIA, CHROMIUM, OFF, OWN, WEBKIT, chosen, core, home, move, picks, port, rules, saver
+from . import ARDIA, CHROMIUM, OFF, OWN, WEBKIT, chosen, core, home, linux, move, picks, port, rules, saver
 from .bridge import Both, origin
 from .engine import HIDDEN, Engine, EngineBusy
 from .install import KIT, program, ready
@@ -58,6 +58,8 @@ _PLAIN = {"back": ["back"], "forward": ["forward"], "reload": ["reload"], "tabs"
 
 # The framework still held on to a browser that was closed, for example to save power.
 _LOST = re.compile(r"closed the connection|connection_lost")
+# It never got as far as the browser, which has just started or has much to do: nothing was done.
+_BUSY = re.compile(r"no DevTools server answers")
 # So long after its last step a helper's page is no longer drawn; what a step
 # changed may need a moment longer to show up. Measured on a page that moves
 # all the time: 47 % of a processor core drawn, 4 % unseen, 0.07 s to wake.
@@ -124,13 +126,19 @@ class Browser:
     async def command(self, session: str, *argv: str, **more) -> str:
         """`_command`, and once more when the browser had been closed meanwhile
         and nothing can happen twice."""
-        try:
-            return await self._command(session, *argv, **more)
-        except BrowserError as exc:
-            if not _LOST.search(str(exc)):
-                raise
-            if argv[0] not in _AGAIN:
-                raise BrowserError("The browser was closed meanwhile. Open the page again.") from exc
+        waits = [0.5, 1.5]
+        while True:
+            try:
+                return await self._command(session, *argv, **more)
+            except BrowserError as exc:
+                if waits and _BUSY.search(str(exc)):
+                    await asyncio.sleep(waits.pop(0))
+                    continue
+                if not _LOST.search(str(exc)):
+                    raise
+                if argv[0] not in _AGAIN:
+                    raise BrowserError("The browser was closed meanwhile. Open the page again.") from exc
+                break
         return await self._command(session, *argv, **more)
 
     async def _command(self, session: str, *argv: str, wake: bool = True, ardia: bool = False, **more) -> str:
@@ -527,6 +535,22 @@ class Browsers:
         return f"Now in {to}. No page is open."
 
     # ------------------------------------------------------ with the user
+    async def front(self, session: str) -> None:
+        """On Linux a page that nobody brings to the front is painted only now
+        and then: a picture of it would wait for ever."""
+        if sys.platform != "linux" or self.which() != OWN or self.core(session) == WEBKIT:
+            return
+        from .bridge import Protocol
+
+        engine = self.sides[CHROMIUM].engine
+        if (await asyncio.to_thread(engine.running) or {}).get("how") != HIDDEN:
+            return  # the user looks at the window
+        with suppress(BrowserError, OSError, KeyError, TimeoutError, ValueError):
+            if tab := await self._tab(session):
+                async with asyncio.timeout(5), Protocol(engine) as p:
+                    s = (await p.call("Target.attachToTarget", targetId=tab, flatten=True))["sessionId"]
+                    await p.call("Page.bringToFront", s)
+
     async def _tab(self, session: str, ardia: bool = False) -> str | None:
         """The tab the helper is in, as the engine calls it."""
         r = await self._ardia(session, "tab", "list") if ardia else await self.data(session, "tab", "list", limit=15)
@@ -578,10 +602,13 @@ class Browsers:
         try:
             return await self._ardia(session, *argv, limit=90)
         except BrowserError:
-            if sys.platform != "darwin" or not Path("/Applications/Ardia.app").is_dir():
+            if sys.platform == "linux" and (exe := linux.ardia()) is not None:
+                await asyncio.to_thread(linux.start, exe)
+            elif sys.platform != "darwin" or not Path("/Applications/Ardia.app").is_dir():
                 raise
-        open_it = await asyncio.create_subprocess_exec("/usr/bin/open", "/Applications/Ardia.app")
-        await open_it.wait()
+            else:
+                open_it = await asyncio.create_subprocess_exec("/usr/bin/open", "/Applications/Ardia.app")
+                await open_it.wait()
         for _ in range(15):
             await asyncio.sleep(1)
             with suppress(BrowserError):
@@ -931,6 +958,7 @@ class Web:
     async def picture(self, quality: int) -> bytes:
         file = self.b.root / f"{self.session}.jpg"
         try:
+            await self.b.front(self.session)
             await self.b.command(
                 self.session, "screenshot", str(file), "--screenshot-format", "jpeg",
                 "--screenshot-quality", str(quality), limit=20,

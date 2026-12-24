@@ -15,7 +15,7 @@ from colleo.team.store import Colleague, TeamStep, TeamStore, addressed
 from tests.test_team_office import run, until, world  # noqa: F401
 
 mac = pytest.mark.skipif(sys.platform == "win32", reason="colleagues need macOS")
-locked = pytest.mark.skipif(sys.platform != "darwin", reason="the lock is a Mac one")
+locked = pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="there is no lock")
 
 
 def test_commands_that_prove_nothing_are_not_proof():
@@ -402,7 +402,9 @@ def test_the_proof_runs_for_real_inside_the_lock(tmp_path):
         late = await checks.run("sleep 30", copy, tmp, env, seconds=0.5)
         assert not late.ok and "stopped after" in late.out
         out = tmp_path / "outside.txt"
-        assert not (await checks.run(f"echo x > {out}", copy, tmp, env)).ok and not out.exists()
+        wrote = await checks.run(f"echo x > {out}", copy, tmp, env)
+        # On Linux /tmp in the lock is an empty one of its own, which is gone afterwards.
+        assert not out.exists() and (not wrote.ok or sys.platform == "linux")
         assert (await checks.run("sleep 60 & true && test -s a.txt", copy, tmp, env, seconds=5)).ok
 
     run(go())
@@ -432,3 +434,16 @@ def test_old_projects_and_colleagues_still_open(tmp_path):
         )
     assert s.colleagues()[0].spare == "" and s.project("p").steps[0].checks == [] and s.project("p").rounds == 0
     s.close()
+
+
+@mac
+def test_a_command_the_user_allowed_runs_in_a_shell_this_computer_has(tmp_path):
+    class Cfg:
+        data_dir = str(tmp_path)
+
+    class Office:
+        class project:
+            folder = str(tmp_path)
+
+    (tmp_path / "a.txt").write_text("one")
+    assert asyncio.run(TeamHub(Cfg())._command(Office, "cat a.txt; exit 3")) == "exit code 3\none"

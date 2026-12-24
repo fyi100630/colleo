@@ -4,6 +4,8 @@
 //! ```text
 //! move X Y            click X Y [left|right|middle] [xN]    double X Y
 //! drag X1 Y1 X2 Y2    scroll X Y DX DY                       type "text"
+//! drag X1 Y1 X2 Y2 X3 Y3 ... [options]                       (strokes.rs)
+//! react SECONDSs when CHECK ACTION; ...                      (reflex.rs)
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
@@ -15,11 +17,12 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/colleo-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawings (docs/draw.md) are the interface's: an app that says it can `draw`
+//! gets the line and answers `drawn`. The clients without an interface do not
+//! send that capability, so the brain sends them only `point` and the v1 ink.
+
+use crate::reflex::Reflex;
+use crate::strokes::Stroke;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -50,6 +53,13 @@ pub enum Line {
         x2: i64,
         y2: i64,
     },
+    /// A `drag` along a whole path, or with options (capability `drag.path`).
+    Stroke(Stroke),
+    /// Watch small boxes of the screen and act the moment a check holds
+    /// (capability `react`).
+    React(Reflex),
+    /// The part of the frame the brain sends along goes to the clipboard.
+    Copy,
     Scroll {
         x: i64,
         y: i64,
@@ -110,6 +120,7 @@ impl Line {
                 Some((x, y))
             }
             Line::Drag { x1, y1, .. } => Some((x1, y1)),
+            Line::Stroke(ref s) => s.points.first().copied(),
             _ => None,
         }
     }
@@ -239,6 +250,35 @@ fn canonical(verb: &str) -> &str {
     }
 }
 
+/// Lines that only draw on the app's overlay (docs/draw.md).
+const DRAWINGS: [&str; 16] = [
+    "box",
+    "highlight",
+    "circle",
+    "ellipse",
+    "line",
+    "arrow",
+    "stroke",
+    "step",
+    "label",
+    "card",
+    "text",
+    "pen",
+    "marker",
+    "erase",
+    "answer",
+    "clear",
+];
+
+pub fn is_drawing(line: &str) -> bool {
+    let word = line
+        .trim()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default();
+    DRAWINGS.contains(&word)
+}
+
 pub fn parse(line: &str) -> Result<Line, String> {
     let line = line.trim();
     let end = line
@@ -287,18 +327,24 @@ pub fn parse(line: &str) -> Result<Line, String> {
             y: int(toks.next())?,
         },
         "drag" => {
-            let line = Line::Drag {
-                x1: int(toks.next())?,
-                y1: int(toks.next())?,
-                x2: int(toks.next())?,
-                y2: int(toks.next())?,
-            };
-            // A path (drag.path) is refused, never cut down to a straight line.
-            if toks.next().is_some_and(|t| !t.starts_with('(')) {
-                return Err("this client only drags in a straight line".into());
+            let all: Vec<&str> = toks.collect();
+            // `drag X1 Y1 X2 Y2`; a note after it, "(the slider)", is skipped.
+            let plain = all.len() >= 4
+                && all[..4].iter().all(|t| int(Some(t)).is_ok())
+                && all.get(4).is_none_or(|t| t.starts_with('('));
+            if plain {
+                Line::Drag {
+                    x1: int(all.first().copied())?,
+                    y1: int(all.get(1).copied())?,
+                    x2: int(all.get(2).copied())?,
+                    y2: int(all.get(3).copied())?,
+                }
+            } else {
+                Line::Stroke(Stroke::parse(&all)?)
             }
-            line
         }
+        "react" => Line::React(Reflex::parse(rest)?),
+        "copy" => Line::Copy,
         "scroll" => Line::Scroll {
             x: int(toks.next())?,
             y: int(toks.next())?,
@@ -415,10 +461,8 @@ mod tests {
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert!(parse("drag 1 2 3 4 (the slider)").is_ok());
         for new in [
-            "drag 1 2 3 4 5 6 smooth",
             "drag 1 2 3 4 pressure 20 80",
             "drag circle 50 50 20",
-            "react 5s when object 0 0 9 9 press up",
             "takeover \"draws by hand\"",
         ] {
             assert!(parse(new).is_err(), "{new}");

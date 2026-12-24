@@ -270,6 +270,7 @@ def cookies(file, key):
 
 @pytest.fixture
 def chrome(tmp_path, monkeypatch):
+    monkeypatch.setattr(signins, "LINUX", False)
     folder = tmp_path / "Google" / "Chrome" / "Default"
     folder.mkdir(parents=True)
     cookies(folder / "Cookies", b"k" * 16)
@@ -294,7 +295,7 @@ def test_a_wrong_key_copies_nothing(chrome):
     assert signins.read(chrome, ["google.com"], key=b"x" * 16) == []
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="the chore tools run on a Mac")
+@pytest.mark.skipif(sys.platform == "win32", reason="the chore tools need macOS or Linux")
 def test_the_tool_is_offered_only_with_the_browser(monkeypatch):
     from colleo.mcp import chores, colleague
 
@@ -305,7 +306,7 @@ def test_the_tool_is_offered_only_with_the_browser(monkeypatch):
             assert ("browse" in names) is (on == "1")
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="the plugin is offered on a Mac")
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugin is offered on a Mac or Linux")
 def test_auto_mode_still_asks_before_a_lasting_step_on_a_website():
     from types import SimpleNamespace as NS
 
@@ -344,3 +345,35 @@ def test_the_main_model_gets_the_answer_on_its_next_turn():
 
     cmd = parse_line('web fill @e3 "Anna"')
     assert (cmd.verb, cmd.args) == ("web", {"step": 'fill @e3 "Anna"'})
+
+
+def test_a_browser_that_is_busy_is_not_started_again(tmp_path, monkeypatch):
+    from colleo.browser import engine
+
+    e, answers, did = engine.Engine(tmp_path, "chromium"), [None, None, "ws://x"], []
+    monkeypatch.setattr(e, "running", lambda: {"pid": 1, "how": "hidden", "core": "chromium"})
+    monkeypatch.setattr(e, "address", lambda: answers.pop(0) if answers else None)
+    monkeypatch.setattr(e, "_stop", lambda: did.append("stop"))
+    monkeypatch.setattr(e, "_start", lambda *_: did.append("start"))
+    e.ensure_now()
+    assert did == []
+    monkeypatch.setattr(engine, "BUSY_S", 0.3)
+    e.ensure_now()  # it never answers
+    assert did == ["stop", "start"]
+
+
+def test_a_step_that_did_not_reach_the_browser_is_tried_again(tmp_path, monkeypatch):
+    b, tried = tool.Browser(tmp_path), []
+
+    async def step(_, *argv, **more):
+        tried.append(argv)
+        if len(tried) < 3:
+            raise tool.BrowserError("✗ no DevTools server answers on 127.0.0.1:1 (timed out) (unreachable)")
+        return "done"
+
+    async def now(_):
+        pass
+
+    monkeypatch.setattr(b, "_command", step)
+    monkeypatch.setattr(tool.asyncio, "sleep", now)
+    assert asyncio.run(b.command("s", "click", "@e1")) == "done" and len(tried) == 3

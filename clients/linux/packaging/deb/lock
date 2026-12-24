@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts a colleague's sandbox (src/colleo/team/lock_linux.py). Ubuntu lets only
+# programs with an AppArmor profile make a user namespace: /etc/apparmor.d/colleo-lock
+# names this file. Nothing inside can make another one.
+exec /usr/bin/bwrap --unshare-user --disable-userns "$@"

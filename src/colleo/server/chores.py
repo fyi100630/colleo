@@ -129,8 +129,9 @@ class Chores:
         name = engines.ENGINES[which].name
         if which == "claude" and not claude_allowed():
             return f"{name} for chores is off. Turn it on in Settings > Model & Voice > More options."
-        if resolve_platform(self.s.platform) != "macos" or sys.platform != "darwin":
-            return f"{name} can do chores only on a Mac."
+        here = {"darwin": "macos", "linux": "linux"}.get(sys.platform)
+        if resolve_platform(self.s.platform) != here:
+            return f"{name} can do chores only on a Mac or with Linux."
         return "" if self.find(which) else f"{name} is not installed on this Mac."
 
     # ---------------------------------------------------------- the program
@@ -178,7 +179,7 @@ class Chores:
                 exe,
                 cwd,
                 env,
-                lambda argv: lock.locked(argv, cwd, tmp, sock, more=lock.only_tools(exe)),
+                lambda argv: lock.locked(argv, cwd, tmp, sock, tools=exe),
                 tools,
                 system,
                 model,

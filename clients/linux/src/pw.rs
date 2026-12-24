@@ -24,7 +24,8 @@ use pw::spa::pod::Pod;
 
 use crate::pixels::PixelFormat;
 use crate::portal::{
-    FIRST_FRAME_TIMEOUT, Link, RemoteNode, Stream, link_target, publish_frame, stream_failed, wait_for_first_frame,
+    FIRST_FRAME_TIMEOUT, Link, RemoteNode, Stream, crop, goes_on, link_target, publish_frame, stream_failed,
+    wait_for_first_frame,
 };
 use crate::portal_dbus::{FrameSource, RawFrame};
 
@@ -34,6 +35,9 @@ type Latest = Arc<Mutex<Option<RawFrame>>>;
 // pipewire-rs version features than this crate enables.
 const OBJECT_SERIAL: &str = "object.serial";
 const TARGET_OBJECT: &str = "target.object";
+/// What said the same before it, by node id. The session managers of PipeWire
+/// 0.3 (Ubuntu 22.04) may know only this one, and then never link the stream.
+const NODE_TARGET: &str = "node.target";
 /// WirePlumber links a stream whose target is missing to the default
 /// source (a camera, for video) unless told not to.
 const DONT_FALLBACK: &str = "node.dont-fallback";
@@ -53,12 +57,29 @@ impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
         self.latest.lock().ok()?.clone()
     }
+
+    fn size(&self) -> Option<([u32; 2], [u32; 2])> {
+        let latest = self.latest.lock().ok()?;
+        latest.as_ref().map(|f| ([f.width, f.height], f.canvas))
+    }
 }
 
 impl Drop for PipeWireFrames {
     fn drop(&mut self) {
         let _ = self.stop.send(());
     }
+}
+
+/// The PipeWire on this computer, which may be older than the one built with.
+fn library_version() -> String {
+    // SAFETY: a constant string of the library.
+    unsafe { std::ffi::CStr::from_ptr(pw::sys::pw_get_library_version()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn is_old(version: &str) -> bool {
+    version.starts_with("0.")
 }
 
 fn layout(f: VideoFormat) -> Option<PixelFormat> {
@@ -186,6 +207,81 @@ fn format_pod(linear: bool) -> Result<Vec<u8>, String> {
         .map_err(|_| "pipewire: format pod".to_string())
 }
 
+/// Asks for each buffer's crop, which GNOME sends with a window's stream.
+fn crop_pod() -> Result<Vec<u8>, String> {
+    use spa::sys;
+    let property = |key, value| spa::pod::Property {
+        key,
+        flags: spa::pod::PropertyFlags::empty(),
+        value,
+    };
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+        id: spa::param::ParamType::Meta.as_raw(),
+        properties: vec![
+            property(
+                sys::SPA_PARAM_META_type,
+                spa::pod::Value::Id(spa::utils::Id(sys::SPA_META_VideoCrop)),
+            ),
+            property(
+                sys::SPA_PARAM_META_size,
+                spa::pod::Value::Int(std::mem::size_of::<sys::spa_meta_region>() as i32),
+            ),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
+        .map(|v| v.0.into_inner())
+        .map_err(|_| "pipewire: crop pod".to_string())
+}
+
+/// A buffer taken from the stream, given back when dropped. `pw::buffer::Buffer`
+/// does the same but does not show a buffer's metadata.
+struct Taken<'a> {
+    stream: &'a pw::stream::Stream,
+    buffer: std::ptr::NonNull<pw::sys::pw_buffer>,
+}
+
+impl<'a> Taken<'a> {
+    fn from(stream: &'a pw::stream::Stream) -> Option<Self> {
+        // SAFETY: called in process(); null when there is no buffer.
+        let buffer = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() })?;
+        Some(Taken { stream, buffer })
+    }
+
+    fn first(&mut self) -> Option<&mut spa::buffer::Data> {
+        // SAFETY: the buffer is ours until it is queued again (drop), and
+        // `Data` is a transparent `spa_data`, as in `Buffer::datas_mut`.
+        unsafe {
+            let b = self.buffer.as_ref().buffer.as_ref()?;
+            (b.n_datas > 0).then_some(())?;
+            (b.datas as *mut spa::buffer::Data).as_mut()
+        }
+    }
+
+    /// Which part of the buffer is shown, as `portal::crop` takes it.
+    fn crop(&self) -> Option<([i32; 2], [u32; 2])> {
+        // SAFETY: as above; the size asked for is that of what is read.
+        let region = unsafe {
+            let size = std::mem::size_of::<spa::sys::spa_meta_region>();
+            let found = spa::sys::spa_buffer_find_meta_data(
+                self.buffer.as_ref().buffer.as_ref()?,
+                spa::sys::SPA_META_VideoCrop,
+                size,
+            );
+            (found as *const spa::sys::spa_meta_region).as_ref()?.region
+        };
+        let (at, size) = (region.position, region.size);
+        Some(([at.x, at.y], [size.width, size.height]))
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        // SAFETY: dequeued from this stream in `from`, and queued only here.
+        unsafe { self.stream.queue_raw_buffer(self.buffer.as_ptr()) }
+    }
+}
+
 /// The formats offered, in order of preference: shared memory first, as
 /// before #1495, so compositors that offer both keep giving it; then linear
 /// DMA-BUF for those that require a modifier.
@@ -205,6 +301,8 @@ struct Negotiated {
     /// The format carries the linear modifier, so a DMA-BUF buffer is rows
     /// of pixels. A DMA-BUF under any other format is not read.
     linear: bool,
+    /// The crop past which the picture was seen to go on (`portal::finer`).
+    short: Option<[u32; 2]>,
 }
 
 impl PipeWireFrames {
@@ -237,6 +335,7 @@ impl PipeWireFrames {
                 // Stop works from here on, the registry roundtrip included.
                 let quit = mainloop.clone();
                 let _stop = stop_rx.attach(mainloop.loop_(), move |_| quit.quit());
+                let finer = portal_stream.finer;
                 let link = match remote_nodes(&mainloop, &core) {
                     Ok(Some(remote)) => link_target(&portal_stream, &remote),
                     Ok(None) => return,
@@ -259,6 +358,9 @@ impl PipeWireFrames {
                 let target = match link {
                     Link::Serial(serial) => {
                         props.insert(TARGET_OBJECT, serial.to_string());
+                        if is_old(&library_version()) {
+                            props.insert(NODE_TARGET, portal_stream.node.to_string());
+                        }
                         None
                     }
                     Link::Node(node) => Some(node),
@@ -274,6 +376,7 @@ impl PipeWireFrames {
                         format: None,
                         size: [0, 0],
                         linear: false,
+                        short: None,
                     })
                     .state_changed(move |_, _, _, new| {
                         // Format negotiation failing ("no more input formats",
@@ -282,7 +385,7 @@ impl PipeWireFrames {
                             let _ = failed.send(Err(stream_failed(&e)));
                         }
                     })
-                    .param_changed(|_, n, id, param| {
+                    .param_changed(|stream, n, id, param| {
                         let Some(param) = param else { return };
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
@@ -293,15 +396,21 @@ impl PipeWireFrames {
                             n.size = [info.size().width, info.size().height];
                             n.linear = is_linear(info);
                         }
+                        // Without it a window comes with the empty rest of its buffer.
+                        if let Ok(pod) = crop_pod()
+                            && let Some(pod) = Pod::from_bytes(&pod)
+                        {
+                            let _ = stream.update_params(&mut [pod]);
+                        }
                     })
                     .process(move |stream, n| {
                         let Some(format) = n.format else { return };
-                        let Some(mut buffer) = stream.dequeue_buffer() else {
+                        let Some(mut buffer) = Taken::from(stream) else {
                             return;
                         };
-                        let datas = buffer.datas_mut();
-                        let Some(d) = datas.first_mut() else { return };
-                        let (offset, size, stride) = {
+                        let part = buffer.crop();
+                        let Some(d) = buffer.first() else { return };
+                        let (start, size, stride) = {
                             let c = d.chunk();
                             (c.offset() as usize, c.size() as usize, c.stride())
                         };
@@ -310,13 +419,22 @@ impl PipeWireFrames {
                             return;
                         }
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
+                        let canvas = [w, h];
+                        let (at, part) = part.unwrap_or(([0, 0], canvas));
+                        let [x, y, mut w, mut h] = crop(at, part, canvas);
+                        let said = [w, h];
+                        if let Some(f) = finer {
+                            let grown = |v: u32, most: u32| ((f64::from(v) * f).round() as u32).min(most);
+                            (w, h) = (grown(w, canvas[0] - x), grown(h, canvas[1] - y));
+                        }
+                        let offset = start + y as usize * stride + x as usize * 4;
                         let needed = stride * (h as usize - 1) + w as usize * 4;
                         let data = if let Some(bytes) = d.data() {
-                            let end = offset.saturating_add(size).min(bytes.len());
+                            let end = start.saturating_add(size).min(bytes.len());
                             if end <= offset || end - offset < needed {
                                 return;
                             }
-                            bytes[offset..end].to_vec()
+                            bytes[offset..offset + needed].to_vec()
                         } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
                             let max = d.as_raw().maxsize as usize;
                             let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
@@ -326,9 +444,17 @@ impl PipeWireFrames {
                         } else {
                             return;
                         };
+                        if [w, h] != said && n.short != Some(said) {
+                            if goes_on(&data, stride, said, [w, h]) {
+                                n.short = Some(said);
+                            } else {
+                                [w, h] = said;
+                            }
+                        }
                         let frame = RawFrame {
                             width: w,
                             height: h,
+                            canvas,
                             stride,
                             format,
                             data,
@@ -467,6 +593,12 @@ mod tests {
         // Linear only: a tiled or implicit layout would be read as garbage.
         assert_eq!(modifier.value, Value::Long(MOD_LINEAR));
         assert!(modifier.flags.contains(PropertyFlags::MANDATORY));
+    }
+
+    #[test]
+    fn an_old_pipewire_is_also_told_the_node_id() {
+        assert!(is_old("0.3.48") && !is_old("1.0.5") && !is_old("1.6.2"));
+        assert!(library_version().split('.').count() >= 3, "{}", library_version());
     }
 
     fn negotiated(modifier: Option<i64>) -> spa::param::video::VideoInfoRaw {

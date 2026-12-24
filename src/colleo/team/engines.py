@@ -358,7 +358,9 @@ class Codex(_Rpc):
     def _doing(item) -> str:
         kind = item.get("type")
         if kind == "commandExecution":
-            return _short(f"Running {item.get('command', '').removeprefix('/bin/zsh -lc ')}")
+            return _short(
+                f"Running {item.get('command', '').removeprefix('/bin/zsh -lc ').removeprefix('/bin/bash -lc ')}"
+            )
         if kind == "fileChange":
             names = [_file(c.get("path")) for c in item.get("changes") or []]
             return f"Editing {', '.join(names[:3]) or 'files'}"

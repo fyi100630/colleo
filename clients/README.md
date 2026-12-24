@@ -12,6 +12,7 @@ make test-linux         # Linux crate only
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
+make deb-linux          # Ubuntu x86_64 only: deb with the same content, an app menu entry and a window (never published)
 make build-clients      # release binaries
 ```
 
@@ -55,10 +56,10 @@ names this flag.
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
+| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs ask the app in front only where its password fields are, to black them out | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
-| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Ctrl+Shift+Esc; GNOME keeps Super+Esc for itself), stops everything at once; counts only when the compositor reports the keys it bound |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
@@ -90,14 +91,73 @@ What has run where:
   `make check-linux` type-checks and clippy-checks all Linux code except the
   `pipewire` module.
 - Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
+  passes; the AppImage script has run there (see the PR). The Wayland
+  portals have run on Ubuntu 26.10 with GNOME 51 (see the Ubuntu package).
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
 the client, the brain or its metadata.
+
+The Ubuntu package (`packaging/build-deb.sh`) is the AppImage's AppDir in
+`/usr/lib/colleo`, `colleo` and `colleo-app` in `/usr/bin`, and
+`ai.colleo.app.desktop`, which GNOME's portal wants installed before it binds
+the Wayland stop shortcut. `colleo-app` is the Mac app's interface for Ubuntu
+(`linux/app`): the bar at the top, the companion, the dialogue, plans and
+drawings, settings, history and the team window. It runs on the
+distribution's Python with GTK 3 and WebKitGTK; `linux/app/core.py` holds what
+it does and imports neither, so `tests/test_linux_app.py` covers it on any
+computer. It starts AppRun's `brain` with its own port and owner token and
+`colleo-linux app`, which speaks JSON lines (`core/src/app.rs`). Both end when
+their stdin closes, so with the app, however that ends. Consent is a card
+naming who receives data; the app never accepts for the user. Keys are in the
+login keyring. `make linux-app` runs it from a checkout and needs:
+
+    sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+      gir1.2-soup-3.0 gir1.2-ayatanaappindicator3-0.1 gir1.2-secret-1 gir1.2-atspi-2.0 qrencode \
+      pulseaudio-utils speech-dispatcher x11-utils bubblewrap libpipewire-0.3-dev clang
+
+- Its windows go through X11 (XWayland on Wayland): Wayland gives no app a
+  place on the screen or a window above the others.
+- Sandboxes (`src/colleo/rooms/podman.py`) speak the protocol of the Mac's
+  `colleo-room` and keep each room in a rootless Podman container, in a store
+  of Colleo's own: no network card, no folder of the computer, root inside is
+  nobody outside. The way out is a listener in the room's network that leads to
+  Colleo's door. Memory and the number of programs are limited through the
+  user's systemd, cores by affinity; the disk is measured once a minute, and
+  what writes over its size is ended. No virtual machines.
+- GNOME before 48 lets no app bind a shortcut, so the app offers to add
+  Ctrl+Shift+Esc (`colleo-app --stop`) to the user's own keyboard shortcuts.
+  Without a stop key Colleo only plans and points.
+- Ubuntu 22.04 needs care in four more places. PipeWire 0.3 links a stream by
+  `node.target`. Its portal lends no clipboard, so text no key has is pasted
+  through XWayland's (`xclip.rs`). `GetActions` ends a GTK 3 app there, so
+  Colleo asks for each name. GNOME 42 forgets with every picture where a window
+  takes clicks, so `Floating.shape` says it again each time; while Colleo's bar
+  moves, a click beside it can still be lost now and then.
+- Colleagues and chores run in bubblewrap plus Landlock
+  (`src/colleo/team/lock_linux.py`) and need Linux 6.12; Ubuntu 24.04 gets it
+  with `linux-generic-hwe-24.04`, 22.04 not at all. Without it they do not start, and say why.
+- An app shows its controls and password fields only while something listens
+  to the accessibility bus. Chrome and Electron ask once, when they start: one
+  that was open before Colleo stays unseen until it is opened again, and
+  Colleo says so. Starting Colleo at login avoids it.
+- On Wayland the desktop asks for the screen each time a session starts. Drive
+  and Takeover also need "Allow Remote Interaction" in that dialog.
+- A Drive task minimizes Colleo's ordinary windows, since it may not click on
+  them and Wayland does not say what is behind them.
+- What has run where, with a scripted model: Dry run, Guide, Background, Drive
+  with Chinese text, the stop key and the Sandboxes page on Ubuntu 22.04
+  (GNOME 42), 24.04 (GNOME 46), 26.04 (GNOME 50) and 26.10 (GNOME 51), all on
+  Wayland; all but the Sandboxes page also on 22.04 and 24.04 under X11.
+  Everything above on Ubuntu 26.10
+  (GNOME 51 on Wayland, software rendering, one virtual display at 100, 125
+  and 200 %) with GTK 3, GTK 4 and Chrome windows, native and through XWayland,
+  and with a Chinese input method on; and under Xvfb with openbox on Ubuntu
+  24.04. Not tried: real models and accounts, a microphone, a phone, several
+  displays, a graphics card, and the AppArmor profile
+  (`packaging/deb/colleo-lock`, parsed but never loaded).
 
 Hosted services (public #1250): the brain the AppImage or the Windows client
 starts by itself keeps the shell's keys but runs with `serve

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 
 from . import LEVELS, install
 from .store import SETTINGS, SIZES, Rooms, machine_limits, size
@@ -20,6 +21,7 @@ def state(rooms: Rooms) -> dict:
     return {
         "why_not": install.why_not(),
         "ready": install.files() is not None,
+        "vms": sys.platform == "darwin",
         "size_mb": round(install.to_download() / 1e6),
         "settings": rooms.settings(),
         "cores": cores,

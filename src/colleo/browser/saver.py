@@ -15,6 +15,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
+from . import linux
+
 GIB = 1 << 30
 MINUTE = 60.0
 NORMAL, WARNING, CRITICAL = 1, 2, 4  # as macOS counts memory pressure
@@ -61,6 +63,10 @@ def _run(*argv: str) -> str:
 
 
 def system() -> System:
+    if sys.platform == "linux":
+        size, short = linux.memory()
+        on, percent, low = linux.power()
+        return System(size, {"critical": CRITICAL, "warning": WARNING}.get(short, NORMAL), on, percent, low)
     if sys.platform != "darwin":
         return System()
     sizes = _run("/usr/sbin/sysctl", "-n", "hw.memsize", "kern.memorystatus_vm_pressure_level").split()

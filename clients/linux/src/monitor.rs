@@ -12,6 +12,8 @@
 //!
 //! The OS side runs on its own thread and sends here through a channel.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
@@ -50,7 +52,19 @@ pub fn is_xtest_device(name: &str) -> bool {
 
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "colleo-stop";
-pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+/// Not Super+Escape: GNOME has those keys itself (`restore-shortcuts`), still
+/// reports them as bound, and pressing them then stops nothing.
+pub const STOP_SHORTCUT_TRIGGER: &str = "CTRL+SHIFT+Escape";
+
+/// The id a shortcut has at the portal. A desktop keeps the keys the user
+/// agreed to by id, so other keys need another id, or the old ones stay.
+pub fn portal_id(id: &str, trigger: &str) -> String {
+    format!("{id}.{}", trigger.to_ascii_lowercase().replace('+', "-"))
+}
+
+pub fn own_id(portal_id: &str) -> &str {
+    portal_id.split('.').next().unwrap_or(portal_id)
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +77,9 @@ pub enum Signal {
 }
 
 pub fn shortcut_activated(id: &str) -> Option<Signal> {
-    (id == STOP_SHORTCUT_ID).then_some(Signal::Stop)
+    [STOP_SHORTCUT_ID, crate::hotkeys::STOP]
+        .contains(&id)
+        .then_some(Signal::Stop)
 }
 
 /// The stop shortcut only counts when the compositor says which keys trigger
@@ -124,6 +140,9 @@ pub struct ChannelMonitor {
     rx: Receiver<Signal>,
     start: Instant,
     dead: bool,
+    /// The user's own stop keys went down. Not a second sender: the channel
+    /// must still disconnect, and so stop, when its monitor dies.
+    pub asked: Arc<AtomicBool>,
     /// `idle()` keeps its own sender, so the channel never disconnects.
     _keep: Option<Sender<Signal>>,
 }
@@ -136,6 +155,7 @@ impl ChannelMonitor {
                 rx,
                 start: Instant::now(),
                 dead: false,
+                asked: Arc::default(),
                 _keep: None,
             },
             tx,
@@ -151,6 +171,7 @@ impl ChannelMonitor {
             rx,
             start: Instant::now(),
             dead: false,
+            asked: Arc::default(),
             _keep: Some(tx),
         }
     }
@@ -158,6 +179,9 @@ impl ChannelMonitor {
     /// Events since the last call, for `RunHooks.user_events`. Never blocks.
     pub fn drain(&mut self) -> Vec<UserEvent> {
         let mut out = Vec::new();
+        if self.asked.swap(false, Ordering::Relaxed) {
+            out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+        }
         loop {
             match self.rx.try_recv() {
                 Ok(Signal::User(e)) => out.push(e),
@@ -251,6 +275,9 @@ mod tests {
             }],
             &mut a
         ));
+        m.asked.store(true, Ordering::Relaxed);
+        assert_eq!(m.drain().len(), stop_events(0.0).len(), "the user's own stop keys");
+        assert!(m.drain().is_empty());
         tx.send(shortcut_activated(STOP_SHORTCUT_ID).unwrap()).unwrap();
         assert!(kills(&m.drain(), &mut a), "the stop shortcut stops everything");
         assert_eq!(shortcut_activated("other"), None);
@@ -268,6 +295,15 @@ mod tests {
         for _ in 0..5 {
             assert!(m.drain().is_empty(), "no disconnect, no Esc twice");
         }
+    }
+
+    #[test]
+    fn other_keys_are_another_shortcut_to_the_desktop() {
+        let id = portal_id(STOP_SHORTCUT_ID, STOP_SHORTCUT_TRIGGER);
+        assert_eq!(id, "colleo-stop.ctrl-shift-escape");
+        assert_eq!(own_id(&id), STOP_SHORTCUT_ID);
+        assert_eq!(own_id("colleo-open"), "colleo-open");
+        assert_ne!(portal_id("colleo-open", "CTRL+a"), portal_id("colleo-open", "ALT+a"));
     }
 
     #[test]

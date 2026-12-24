@@ -132,6 +132,37 @@ impl Canvas {
         n * (y2 - y1) as usize
     }
 
+    /// One plain colour in `[x, y, w, h]`.
+    pub fn fill(&mut self, rect: [i64; 4], rgb: [u8; 3]) {
+        let (x1, x2) = (rect[0].max(0), (rect[0] + rect[2]).min(self.width as i64));
+        for y in rect[1].max(0)..(rect[1] + rect[3]).min(self.height as i64) {
+            for x in x1..x2 {
+                let d = (y as usize * self.width as usize + x as usize) * 3;
+                self.rgb[d..d + 3].copy_from_slice(&rgb);
+            }
+        }
+    }
+
+    /// Lay `src` (32-bit pixels, blue first, premultiplied alpha last) over
+    /// what is there, its top-left at (`dx`, `dy`).
+    pub fn lay_over(&mut self, src: &[u8], stride: usize, sw: u32, sh: u32, dx: i64, dy: i64) {
+        for y in 0..sh as i64 {
+            for x in 0..sw as i64 {
+                let (cx, cy) = (dx + x, dy + y);
+                if cx < 0 || cy < 0 || cx >= self.width as i64 || cy >= self.height as i64 {
+                    continue;
+                }
+                let s = y as usize * stride + x as usize * 4;
+                let Some(p) = src.get(s..s + 4) else { return };
+                let d = (cy as usize * self.width as usize + cx as usize) * 3;
+                let through = 255 - p[3] as u32;
+                for (i, c) in [p[2], p[1], p[0]].into_iter().enumerate() {
+                    self.rgb[d + i] = (c as u32 + self.rgb[d + i] as u32 * through / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// Box-average down by an integer factor so the width is at most `max_w`.
     pub fn fit_width(self, max_w: u32) -> Canvas {
         if self.width <= max_w || max_w == 0 {
@@ -161,6 +192,26 @@ impl Canvas {
         Canvas {
             width: w as u32,
             height: h as u32,
+            rgb,
+        }
+    }
+
+    /// The same picture in exactly this size, each pixel the nearest one.
+    pub fn sized(self, [w, h]: [u32; 2]) -> Canvas {
+        if [self.width, self.height] == [w, h] || self.width == 0 || self.height == 0 {
+            return self;
+        }
+        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+        for y in 0..h as usize {
+            let row = (2 * y + 1) * self.height as usize / (2 * h as usize) * self.width as usize;
+            for x in 0..w as usize {
+                let i = (row + (2 * x + 1) * self.width as usize / (2 * w as usize)) * 3;
+                rgb.extend_from_slice(&self.rgb[i..i + 3]);
+            }
+        }
+        Canvas {
+            width: w,
+            height: h,
             rgb,
         }
     }
@@ -209,6 +260,18 @@ pub const JPEG_QUALITY: u8 = 70;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn see_through_pixels_mix_with_what_is_behind() {
+        let mut c = Canvas::black(2, 1);
+        c.fill([0, 0, 9, 9], [100, 100, 100]);
+        c.lay_over(&[10, 20, 30, 255, 0, 0, 0, 0], 8, 2, 1, 0, 0);
+        assert_eq!(c.rgb, [30, 20, 10, 100, 100, 100]);
+        c.lay_over(&[0, 0, 50, 128], 4, 1, 1, 1, 0);
+        assert_eq!(c.rgb[3..], [99, 49, 49]);
+        c.lay_over(&[1, 1, 1, 255], 4, 1, 1, -1, 5); // outside: nothing
+        assert_eq!(c.rgb[..3], [30, 20, 10]);
+    }
 
     #[test]
     fn common_layouts_ignore_alpha_and_padding_between_rows() {
@@ -293,6 +356,19 @@ mod tests {
         assert_eq!(lit, vec![5, 6, 9, 10]);
         assert_eq!(c.paste(&white, 3, 3, 10, 10, [0, 0, 4, 4]), 0, "outside the canvas");
         assert_eq!(c.paste(&white[..5], 3, 3, 0, 0, [0, 0, 4, 4]), 0, "short source");
+    }
+
+    #[test]
+    fn a_look_has_the_size_that_was_asked_for() {
+        let two = Canvas {
+            width: 2,
+            height: 1,
+            rgb: vec![1, 1, 1, 9, 9, 9],
+        };
+        let c = two.sized([4, 2]);
+        assert_eq!((c.width, c.height, c.rgb.len()), (4, 2, 24));
+        assert_eq!(c.rgb[..12], [1, 1, 1, 1, 1, 1, 9, 9, 9, 9, 9, 9]);
+        assert_eq!(c.sized([2, 1]).rgb, [1, 1, 1, 9, 9, 9]);
     }
 
     #[test]
