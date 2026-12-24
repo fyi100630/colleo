@@ -4,8 +4,10 @@
 pub mod ax;
 pub mod capture;
 pub mod input;
+pub mod job;
 pub mod jpeg;
 pub mod monitor;
+pub mod pdf;
 pub mod probe;
 pub mod secure;
 pub mod shell;

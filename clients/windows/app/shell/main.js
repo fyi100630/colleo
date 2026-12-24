@@ -1,0 +1,371 @@
+"use strict";
+// Colleo's windows on Windows. This process draws and nothing else: what the
+// app knows and decides is in ../colleo_app.py, which it starts and talks to
+// in JSON lines, `do` in, `e` out. The pages are the ones of the Ubuntu app,
+// with no access to Node, to files or to the network.
+
+const { spawn } = require("node:child_process");
+const { createInterface } = require("node:readline");
+const path = require("node:path");
+const fs = require("node:fs");
+const {
+  app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen,
+  session, systemPreferences,
+} = require("electron");
+
+const APP_ID = "ai.colleo.app";
+const WINDOWS = process.platform === "win32";
+const views = new Map(); // id -> { win, floating, through, rects, fading, inside, ready }
+const asked = new Map(); // number -> what answers a page's request for a file
+let python = null;
+let tray = null;
+let sound = null;
+let count = 0;
+let leaving = false;
+
+app.setAppUserModelId(APP_ID);
+if (process.env.COLLEO_USER_DATA) app.setPath("userData", process.env.COLLEO_USER_DATA);
+if (!app.requestSingleInstanceLock()) app.exit(0); // the one that runs hears our arguments
+protocol.registerSchemesAsPrivileged([
+  { scheme: "colleo", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+// Chromium would slow the pages down that lie under others; Colleo's are mostly see-through.
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// Nothing of Chromium's own goes to the network: no components, no field trials, no word lists.
+for (const off of ["disable-component-update", "disable-background-networking", "disable-domain-reliability", "no-pings"]) app.commandLine.appendSwitch(off);
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+
+const say = (e, more) => {
+  if (python && python.stdin.writable) python.stdin.write(JSON.stringify({ e, ...more }) + "\n");
+};
+
+// ---- the app itself
+
+function pythonCommand() {
+  if (process.env.COLLEO_APP_PYTHON) { // a checkout
+    return [process.env.COLLEO_APP_PYTHON, path.join(__dirname, "..", "colleo_app.py"), process.env.COLLEO_APPRUN || ""];
+  }
+  const root = path.join(path.dirname(process.execPath), "..");
+  return [
+    path.join(root, "brain", "python", "python.exe"), path.join(__dirname, "app", "colleo_app.py"),
+    path.join(root, "bin", "colleo-windows.exe"),
+  ];
+}
+
+const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", "--background", "--open"].includes(a));
+
+function start() {
+  const [program, script, run] = pythonCommand();
+  python = spawn(program, ["-I", "-B", script, ...options(process.argv)], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true, // it has a console nobody sees, and so has all it starts
+    env: {
+      ...process.env, COLLEO_APPRUN: run, COLLEO_SHELL_PID: String(process.pid), COLLEO_APP_EXE: process.execPath,
+      PYTHONUTF8: "1",
+    },
+  });
+  let last = [];
+  python.on("error", (err) => gone(err.message));
+  python.on("exit", (code) => { if (leaving || code === 0) app.exit(0); else gone(last.join("\n")); });
+  python.stdin.on("error", () => {});
+  createInterface({ input: python.stderr }).on("line", (line) => {
+    last = [...last, line].slice(-12);
+    if (process.env.COLLEO_UI_DEBUG) process.stderr.write(line + "\n");
+  });
+  createInterface({ input: python.stdout }).on("line", (line) => {
+    let m;
+    try { m = JSON.parse(line); } catch { return; }
+    const does = Object.hasOwn(DOES, m.do) ? DOES[m.do] : null;
+    if (!does) return;
+    try { does(m); } catch (err) {
+      if (process.env.COLLEO_UI_DEBUG) process.stderr.write(`${m.do}: ${err.stack}\n`);
+    }
+  });
+}
+
+function gone(why) {
+  if (leaving) return app.exit(0);
+  leaving = true;
+  dialog.showErrorBox("Colleo", `Colleo stopped. Start it again; if that does not help, install it again.\n\n${why}`);
+  return app.exit(1);
+}
+
+// ---- displays
+
+function displays() {
+  const primary = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d) => ({
+    id: d.id, name: d.label || "", primary: d.id === primary, bounds: d.bounds, work: d.workArea, scale: d.scaleFactor,
+    // The same place in real pixels, as the client counts them.
+    px: WINDOWS ? screen.dipToScreenRect(null, d.bounds) : d.bounds,
+  }));
+}
+
+const animated = () => (WINDOWS ? systemPreferences.getAnimationSettings().shouldRenderRichAnimation : true);
+
+// ---- files for the pages
+
+const TYPES = { ".js": "text/javascript", ".html": "text/html" };
+const SHELL_CSP = "default-src 'none'; script-src colleo:; media-src blob: mediastream:; connect-src colleo:";
+
+function serve(request) {
+  const url = new URL(request.url);
+  if (url.hostname === "shell") {
+    const name = url.pathname.slice(1);
+    if (name === "sound.html") {
+      return new Response('<!doctype html><meta charset="utf-8"><script src="colleo://shell/sound.js"></script>', {
+        headers: { "content-type": "text/html", "content-security-policy": SHELL_CSP },
+      });
+    }
+    if (!["sound.js", "worklet.js"].includes(name)) return new Response(null, { status: 404 });
+    return new Response(fs.readFileSync(path.join(__dirname, name)), { headers: { "content-type": TYPES[path.extname(name)] } });
+  }
+  return new Promise((done) => {
+    count += 1;
+    asked.set(count, done);
+    say("fetch", { n: count, url: request.url, range: request.headers.get("range") || "" });
+  });
+}
+
+function guard(contents, own) {
+  let touched = 0;
+  contents.on("input-event", (_e, input) => {
+    if (["mouseDown", "mouseUp", "rawKeyDown", "keyDown"].includes(input.type)) touched = Date.now();
+  });
+  // A link the user clicks opens in their browser; nothing else leaves the page.
+  const out = (url) => { if (url.startsWith("https://") && Date.now() - touched < 1500) say("link", { url }); };
+  contents.on("will-navigate", (e) => { if (e.url !== own) { e.preventDefault(); out(e.url); } });
+  contents.on("will-attach-webview", (e) => e.preventDefault());
+  contents.setWindowOpenHandler(({ url }) => { out(url); return { action: "deny" }; });
+}
+
+// ---- windows
+
+const PREFERENCES = {
+  preload: path.join(__dirname, "preload.js"), sandbox: true, contextIsolation: true, nodeIntegration: false,
+  partition: "colleo", spellcheck: false, backgroundThrottling: false, devTools: !!process.env.COLLEO_UI_DEBUG,
+};
+
+function make(m) {
+  const { x, y, w, h } = m;
+  const seeThrough = m.kind !== "plain";
+  const win = new BrowserWindow({
+    x, y, width: w, height: h, show: false, title: m.title, frame: !seeThrough, transparent: seeThrough, hasShadow: !seeThrough,
+    backgroundColor: seeThrough ? "#00000000" : undefined, resizable: !seeThrough, maximizable: !seeThrough,
+    minimizable: m.kind !== "float", fullscreenable: false, skipTaskbar: m.kind === "float" || m.kind === "fill",
+    focusable: m.kind !== "float" || !WINDOWS, alwaysOnTop: m.kind === "float", icon: path.join(__dirname, "icon.png"),
+    // No round corners and no line around it from Windows 11: the page draws both.
+    roundedCorners: !seeThrough, thickFrame: !seeThrough, webPreferences: PREFERENCES,
+  });
+  if (m.kind === "float") win.setAlwaysOnTop(true, "screen-saver");
+  win.setMenu(null);
+  const v = { win, kind: m.kind, through: !!m.through, rects: [], inside: null, fading: 0, bounds: { x, y, width: w, height: h } };
+  views.set(m.id, v);
+  guard(win.webContents, m.url);
+  win.on("focus", () => say("focus", { id: m.id, on: true }));
+  win.on("blur", () => say("focus", { id: m.id, on: false }));
+  win.on("minimize", () => say("minimized", { id: m.id, on: true }));
+  win.on("restore", () => say("minimized", { id: m.id, on: false }));
+  win.on("close", (e) => { if (!leaving && views.has(m.id)) { e.preventDefault(); say("close", { id: m.id }); } });
+  win.on("page-title-updated", (e) => e.preventDefault());
+  if (m.kind === "plain") win.on("resize", () => say("sized", { id: m.id, ...win.getBounds() }));
+  win.webContents.on("render-process-gone", () => { if (views.has(m.id)) { say("reloaded", { id: m.id }); win.webContents.reload(); } });
+  if (process.env.COLLEO_UI_DEBUG) {
+    win.webContents.on("console-message", (e) => process.stderr.write(`page ${m.url}: ${e.message} (${e.sourceId}:${e.lineNumber})\n`));
+  }
+  if (v.kind !== "plain") through(v, true);
+  win.loadURL(m.url);
+}
+
+function through(v, on) {
+  if (v.inside === !on) return;
+  v.inside = !on;
+  v.win.setIgnoreMouseEvents(on);
+}
+
+// Windows sends a click to a see-through window wherever it is. So a window
+// takes them only while the pointer is over a part of it that is really there.
+function follow() {
+  const p = screen.getCursorScreenPoint();
+  let near = false;
+  for (const v of views.values()) {
+    if (v.kind === "plain" || !v.win.isVisible()) continue;
+    near = true;
+    if (v.held) continue; // the user moves it
+    const x = p.x - v.bounds.x, y = p.y - v.bounds.y;
+    const on = !v.through && v.rects.some((r) => x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
+    through(v, !on);
+  }
+  setTimeout(follow, near ? 16 : 150);
+}
+
+// Quick at first when it comes (.22 1 .36 1), even when it goes (.4 0 .6 1): `ease` in shared.py.
+function ease(t, on) {
+  const [x1, y1, x2, y2] = on ? [0.22, 1, 0.36, 1] : [0.4, 0, 0.6, 1];
+  let low = 0, high = 1;
+  for (let i = 0; i < 12; i++) {
+    const m = (low + high) / 2;
+    if (3 * (1 - m) ** 2 * m * x1 + 3 * (1 - m) * m * m * x2 + m ** 3 < t) low = m; else high = m;
+  }
+  const m = t > 0 && t < 1 ? (low + high) / 2 : t;
+  return 3 * (1 - m) ** 2 * m * y1 + 3 * (1 - m) * m * m * y2 + m ** 3;
+}
+
+function show(v, on, long) {
+  v.fading += 1;
+  const mine = v.fading, { win } = v;
+  if (on && !win.isVisible()) {
+    win.setOpacity(long ? 0 : 1);
+    win.showInactive();
+    if (v.kind === "float") win.moveTop();
+  }
+  if (!long) {
+    win.setOpacity(1);
+    if (!on) win.hide();
+    return;
+  }
+  const first = win.getOpacity(), since = Date.now();
+  const step = () => {
+    if (mine !== v.fading || win.isDestroyed()) return;
+    const part = Math.min(1, (Date.now() - since) / (long * 1000));
+    win.setOpacity(first + (on ? 1 - first : -first) * ease(part, on));
+    if (part < 1) { setTimeout(step, 16); return; }
+    if (!on) { win.hide(); win.setOpacity(1); }
+  };
+  step();
+}
+
+function popup(m) {
+  const v = views.get(m.id);
+  let picked = null;
+  const build = (rows) => rows.map((r) => {
+    if (!r) return { type: "separator" };
+    if (r.items) return { label: r.label, submenu: build(r.items) };
+    return {
+      label: r.label.replaceAll("&", "&&"), enabled: r.on !== false, type: r.checked === undefined ? "normal" : "checkbox",
+      checked: !!r.checked, click: () => { picked = r.n; },
+    };
+  });
+  const menu = Menu.buildFromTemplate(build(m.rows));
+  const at = m.at ? { x: Math.round(m.at[0]), y: Math.round(m.at[1]) } : {};
+  // Windows calls back before the click of the item.
+  menu.popup({ window: v ? v.win : undefined, ...at, callback: () => setTimeout(() => say("answer", { n: m.n, value: picked }), 0) });
+}
+
+const image = (name) => {
+  const base = path.join(__dirname, "tray", name);
+  return nativeImage.createFromPath(WINDOWS ? `${base}.ico` : `${base}.png`);
+};
+
+function setTray(m) {
+  tray ||= new Tray(image("auto-light"));
+  // Windows' taskbar has a colour scheme of its own, which nativeTheme does not tell of; the app reads it.
+  tray.setImage(image(m.icon));
+  tray.setToolTip(m.tip.slice(0, 127));
+  tray.removeAllListeners("click");
+  tray.on("click", () => say("tray", { n: "open" }));
+  tray.setContextMenu(Menu.buildFromTemplate(m.rows.map((r, n) => (r
+    ? { label: r.replaceAll("&", "&&"), click: () => say("tray", { n }) } : { type: "separator" }))));
+}
+
+const parent = (m) => views.get(m.id)?.win;
+const toSound = (fn, ...args) => sound?.webContents.executeJavaScript(`window.${fn}(${args.map((a) => JSON.stringify(a ?? null)).join(",")});0`).catch(() => {});
+
+const DOES = {
+  make,
+  call(m) {
+    const v = views.get(m.id);
+    if (v) v.win.webContents.executeJavaScript(`window.${m.fn}&&window.${m.fn}(${m.args.map((a) => JSON.stringify(a)).join(",")});0`).catch(() => {});
+  },
+  place(m) {
+    const v = views.get(m.id);
+    if (!v) return;
+    v.bounds = { x: Math.round(m.x), y: Math.round(m.y), width: Math.round(m.w), height: Math.round(m.h) };
+    v.win.setBounds(v.bounds);
+  },
+  rects(m) { const v = views.get(m.id); if (v) v.rects = m.rects; },
+  held(m) { const v = views.get(m.id); if (v) v.held = m.on; },
+  show(m) { const v = views.get(m.id); if (v) show(v, m.on, m.long || 0); },
+  front(m) {
+    const v = views.get(m.id);
+    if (!v) return;
+    if (v.win.isMinimized()) v.win.restore();
+    v.win.setFocusable(true);
+    if (v.kind === "float") v.win.setSkipTaskbar(true);
+    v.win.show();
+    v.win.focus();
+    v.win.webContents.focus();
+  },
+  back(m) { const v = views.get(m.id); if (v && v.kind === "float") v.win.setFocusable(false); },
+  raise(m) { views.get(m.id)?.win.moveTop(); },
+  minimize(m) { views.get(m.id)?.win.minimize(); },
+  title(m) { views.get(m.id)?.win.setTitle(m.title); },
+  protect(m) { for (const v of views.values()) v.win.setContentProtection(m.on); },
+  reload(m) { views.get(m.id)?.win.webContents.reload(); },
+  destroy(m) { const v = views.get(m.id); views.delete(m.id); v?.win.destroy(); },
+  fetched(m) {
+    const done = asked.get(m.n);
+    asked.delete(m.n);
+    done?.(new Response(m.body === null ? null : Buffer.from(m.body, "base64"), { status: m.status, headers: m.headers }));
+  },
+  menu: popup,
+  tray: setTray,
+  async ask(m) {
+    const options_ = { type: "question", title: "Colleo", message: m.title, detail: m.text, buttons: m.buttons, defaultId: m.safe ?? 0, cancelId: m.buttons.length, noLink: true };
+    const box = parent(m) ? await dialog.showMessageBox(parent(m), options_) : await dialog.showMessageBox(options_);
+    say("answer", { n: m.n, value: box.response < m.buttons.length ? box.response : null });
+  },
+  async pick(m) {
+    const more = m.folder ? { properties: ["openDirectory", "createDirectory", "promptToCreate"] } : { properties: ["openFile"], filters: m.filters };
+    const all = { title: m.title, buttonLabel: m.button, ...more };
+    const r = parent(m) ? await dialog.showOpenDialog(parent(m), all) : await dialog.showOpenDialog(all);
+    say("answer", { n: m.n, value: r.canceled ? null : r.filePaths[0] });
+  },
+  copy(m) { clipboard.writeText(m.text); },
+  copy_picture(m) {
+    const picture = nativeImage.createFromBuffer(Buffer.from(m.png, "base64"));
+    if (!picture.isEmpty()) clipboard.writeImage(picture);
+    say("answer", { n: m.n, value: !picture.isEmpty() });
+  },
+  notify(m) {
+    const n = new Notification({ title: m.title, body: m.text, silent: true, icon: path.join(__dirname, "icon.png") });
+    n.on("click", () => say("tray", { n: "open" }));
+    n.show();
+  },
+  sound(m) { toSound(m.fn, ...m.args); },
+  quit() { leaving = true; tray?.destroy(); for (const v of views.values()) v.win.destroy(); python.stdin.end(); setTimeout(() => app.exit(0), 8000); },
+};
+
+ipcMain.on("said", (event, value) => {
+  if (sound && event.sender === sound.webContents) {
+    if (value && typeof value.e === "string") say("sound", { what: value });
+    return;
+  }
+  for (const [id, v] of views) if (v.win.webContents === event.sender) say("said", { id, value });
+});
+app.on("second-instance", (_e, argv) => say("args", { args: options(argv) }));
+app.on("window-all-closed", () => {}); // the tray stays
+app.on("before-quit", (e) => { if (!leaving) { e.preventDefault(); say("quit"); } });
+
+app.whenReady().then(() => {
+  const own = session.fromPartition("colleo");
+  for (const s of [own, session.defaultSession]) {
+    s.setSpellCheckerEnabled(false);
+    s.setSpellCheckerDictionaryDownloadURL("http://127.0.0.1:9/"); // it asks Google for word lists even so
+  }
+  own.protocol.handle("colleo", serve);
+  own.webRequest.onBeforeRequest((d, go) => go({ cancel: !/^(colleo|data|blob|devtools):/.test(d.url) }));
+  // The microphone, for the page above that nobody else can load. Nothing else.
+  const heard = (contents, what) => !!sound && contents === sound.webContents && ["media", "audioCapture", "speaker-selection"].includes(what);
+  own.setPermissionRequestHandler((contents, what, go) => go(heard(contents, what)));
+  own.setPermissionCheckHandler((contents, what) => heard(contents, what));
+  sound = new BrowserWindow({ show: false, webPreferences: PREFERENCES });
+  guard(sound.webContents, "colleo://shell/sound.html");
+  start();
+  say("hello", { displays: displays(), moves: animated(), dark: nativeTheme.shouldUseDarkColors, versions: process.versions, languages: app.getPreferredSystemLanguages() });
+  sound.loadURL("colleo://shell/sound.html");
+  const changed = () => say("displays", { displays: displays() });
+  for (const e of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(e, changed);
+  nativeTheme.on("updated", () => say("theme", { dark: nativeTheme.shouldUseDarkColors, moves: animated() }));
+  follow();
+});

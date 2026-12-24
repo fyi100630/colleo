@@ -46,7 +46,7 @@ def parse(out, current):
     if not number(version) or number(version) <= (number(current) or (0, 0, 0)):
         why = f"The update would not be newer than {current}, so it was refused."
         return {"status": "error", "error": why, "releases_url": d.get("releases_url")}
-    if status == "downloaded" and not str(d.get("path") or "").startswith("/"):
+    if status == "downloaded" and not Path(str(d.get("path") or "")).is_absolute():
         return {"status": "error", "error": UNREADABLE, "releases_url": d.get("releases_url")}
     return d
 
@@ -58,6 +58,8 @@ def size(n):
 class Updates:
     """`port`: ask(title, text, buttons, safe) -> index or None, work(fn, done), busy(), leave(relaunch),
     changed(), open(url), words. `run`: the command that starts the brain's tools."""
+
+    platform = "ubuntu-amd64"  # as the release's manifest calls it
 
     def __init__(self, run, port, current, folder, helper=HELPER, previous=PREVIOUS):
         self.run, self.port, self.current, self.folder = run, port, current, Path(folder)
@@ -97,7 +99,7 @@ class Updates:
     # ---- look, fetch, put in place
 
     def command(self, *argv):
-        return [self.run(), "update", *argv, "--current", self.current, "--platform", "ubuntu-amd64"]
+        return [self.run(), "update", *argv, "--current", self.current, "--platform", self.platform]
 
     def check(self):
         self.go("checking")

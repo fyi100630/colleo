@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod hotkeys;
 pub mod keys;
 pub mod launch;
+pub mod run;
 pub mod uia;
 pub mod winlist;
 
@@ -66,7 +67,13 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "client") {
+        args.remove(0);
+    }
+    if let Some(code) = run::main(&args) {
+        return code;
+    }
     match args.first().map(String::as_str) {
         Some("app") => return app::main(&args[1..]),
         #[cfg(windows)]
@@ -75,6 +82,8 @@ pub fn main() -> i32 {
             println!("{}", win::shell::running_apps());
             return 0;
         }
+        #[cfg(windows)]
+        Some("pdf") => return pdf(&args[1..]),
         _ => {}
     }
     let a = match runner::parse_args(&args) {
@@ -94,6 +103,28 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// `pdf FILE` says how many pages it has, `pdf FILE N` gives one as a PNG.
+#[cfg(windows)]
+fn pdf(args: &[String]) -> i32 {
+    use std::io::Write;
+    let _ = win::init();
+    let said = match args {
+        [file] => win::pdf::pages(file).map(|n| format!("{n}\n").into_bytes()),
+        [file, n] => n
+            .parse()
+            .map_err(|_| "not a page".to_string())
+            .and_then(|n| win::pdf::page(file, n)),
+        _ => Err("usage: colleo-windows pdf FILE [PAGE]".into()),
+    };
+    match said.and_then(|b| std::io::stdout().write_all(&b).map_err(|e| e.to_string())) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 /// A real run, with the bundled brain started first when none listens

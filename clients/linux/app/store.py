@@ -80,10 +80,14 @@ MAX_HISTORY = 200
 
 
 def config_dir(env=os.environ):
+    if os.name == "nt":  # with the user's profile when it moves between computers
+        return Path(env.get("APPDATA") or Path.home() / "AppData/Roaming") / "Colleo"
     return Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "colleo"
 
 
 def data_dir(env=os.environ):
+    if os.name == "nt":
+        return Path(env.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Colleo"
     return Path(env.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "colleo"
 
 
@@ -218,7 +222,8 @@ class Memory:
         try:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = folder.stat()
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+            # Windows keeps the profile to its user without such bits.
+            if os.name != "nt" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022):
                 return  # someone else could read or change it
             write_private(self.path, {"version": 1, "tasks": self.tasks, "preferences": self.preferences})
         except OSError:

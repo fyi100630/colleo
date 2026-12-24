@@ -87,6 +87,10 @@ class TeamWindows:
             out.append({"key": key, "name": m.get_model() or name, "primary": primary, "w": g.width, "h": g.height, "x": g.x, "y": g.y, "monitor": m})  # fmt: skip
         return out
 
+    @staticmethod
+    def monitor_at(x, y):
+        return Gdk.Display.get_default().get_monitor_at_point(int(x), int(y))
+
     def plan(self):
         all_ = self.displays()
         roles, shared, reserved = screens.plan(all_, self.ui.settings["screenRoles"])
@@ -156,7 +160,7 @@ class TeamWindows:
         self.place("bubbles", bool(s["bubbles"]), BUBBLES, work.x, work.y + work.height - BUBBLES[1], s, types=True)
         if s["walkie"]:
             x, y = ui.pointer()
-            here = Gdk.Display.get_default().get_monitor_at_point(int(x), int(y)).get_workarea()
+            here = self.monitor_at(x, y).get_workarea()
             self.place("walkie", True, WALKIE, here.x + (here.width - WALKIE[0]) / 2, here.y + 8, s)
         else:
             self.place("walkie", False, WALKIE, 0, 0, s)
@@ -553,7 +557,7 @@ class TeamPages:
     def ui_pdf_pages(self, view, path):
         if self.teamwork.allowed(path):
             self.app.port.work(
-                lambda: TeamWindows.pdf_length(path), lambda n: view.page.call("pdf_pages", path, n or 1)
+                lambda: self.teamwork.pdf_length(path), lambda n: view.page.call("pdf_pages", path, n or 1)
             )
 
     def ui_focus(self, view):

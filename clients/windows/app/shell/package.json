@@ -1,0 +1,9 @@
+{
+  "name": "colleo",
+  "productName": "Colleo",
+  "description": "Colleo for Windows: the windows of the app",
+  "version": "0.9.1",
+  "license": "MIT",
+  "private": true,
+  "main": "main.js"
+}

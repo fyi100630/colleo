@@ -1,0 +1,45 @@
+/* What the pages have only on Windows: the fonts, which come with Colleo here,
+   and around a framed window the shadow that GTK draws on Ubuntu. */
+@font-face { font-family: Inter; src: url("fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; }
+@font-face { font-family: Inter; src: url("fonts/InterVariable-Italic.woff2") format("woff2"); font-weight: 100 900; font-style: italic; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono.woff2") format("woff2"); font-weight: 100 800; }
+/* The notes' handwriting. Rufscript itself is GPL, so it does not come with Colleo; this one is as wide. */
+@font-face { font-family: Rufscript; src: url("fonts/PatrickHand.woff2") format("woff2"); size-adjust: 104%; ascent-override: 92%; descent-override: 32%; }
+@font-face { font-family: Rufscript; src: url("fonts/PatrickHand-ext.woff2") format("woff2"); size-adjust: 104%; ascent-override: 92%; descent-override: 32%; unicode-range: U+0100-02BA, U+1E00-1EFF; }
+@font-face { font-family: "LXGW WenKai"; src: local("DFKai-SB"), local("KaiTi"), local("UD Digi Kyokasho N-R"); }
+:root {
+  --sans: Inter, "Microsoft JhengHei UI", "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic", "Leelawadee UI", "Nirmala UI", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "Microsoft JhengHei UI", "Microsoft YaHei UI", Consolas, monospace;
+}
+:root:lang(zh-Hans) { --sans: Inter, "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; }
+:root:lang(ja) { --sans: Inter, "Yu Gothic UI", "Meiryo UI", "Segoe UI", system-ui, sans-serif; }
+:root:lang(ko) { --sans: Inter, "Malgun Gothic", "Segoe UI", system-ui, sans-serif; }
+
+/* 48: MARGIN in toolkit.py. What is fixed in the page is fixed in its frame. */
+body:not(.filled) > .framed { inset: 48px; }
+body > .framed { contain: layout; }
+body:not(.filled):has(> .framed)::before {
+  content: ""; position: fixed; inset: 48px; border-radius: 16px; pointer-events: none; transition: box-shadow .18s;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .16), 0 12px 34px rgba(0, 0, 0, .36);
+}
+body.behind:not(.filled):has(> .framed)::before { box-shadow: 0 0 0 1px rgba(0, 0, 0, .12), 0 7px 20px rgba(0, 0, 0, .22); }
+
+/* The edges that change the size of the team's windows. */
+.edge { position: fixed; z-index: 70; }
+.edge.n, .edge.s { left: 60px; right: 60px; height: 6px; cursor: ns-resize; } .edge.n { top: 46px; } .edge.s { bottom: 46px; }
+.edge.w, .edge.e { top: 60px; bottom: 60px; width: 6px; cursor: ew-resize; } .edge.w { left: 46px; } .edge.e { right: 46px; }
+.edge.nw, .edge.ne, .edge.sw, .edge.se { width: 14px; height: 14px; }
+.edge.nw { left: 46px; top: 46px; cursor: nwse-resize; } .edge.ne { right: 46px; top: 46px; cursor: nesw-resize; }
+.edge.sw { left: 46px; bottom: 46px; cursor: nesw-resize; } .edge.se { right: 46px; bottom: 46px; cursor: nwse-resize; }
+
+/* Windows' own scroll bars are wide and always there. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 26%, transparent) transparent; }
+
+/* As on the Mac: the slider fills in the colour of the text. */
+/* With everything under More open, the list scrolls and the version stays in sight. */
+.side nav { min-height: 0; overflow: hidden auto; scrollbar-width: none; }
+.side .foot { flex: none; }
+/* White on white in the dark. */
+@media (prefers-color-scheme: dark) { .switch.sys.ours.on::after { background: var(--action-text); } }
+input[type="range"]::-webkit-slider-runnable-track { background: linear-gradient(var(--ink) 0 0) 0 / calc(10px + (100% - 20px) * var(--at, 0)) 100% no-repeat, var(--soft); }
+input[type="range"]::-webkit-slider-thumb { box-shadow: 0 1px 5px rgba(0, 0, 0, .28), 0 0 1px rgba(0, 0, 0, .4); }

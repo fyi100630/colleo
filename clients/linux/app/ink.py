@@ -24,6 +24,7 @@ def brain_module(name):
     """A module of the brain's `colleo` package, without what the package needs to run."""
     here = Path(__file__).resolve().parent
     found = [here.parents[2] / "src/colleo", *sorted(here.parent.glob("python/lib/python3*/site-packages/colleo"))]
+    found += [Path(p) / "colleo" for p in sys.path]  # Windows: this Python is the brain's
     folder = next(p for p in found if (p / "commands.py").is_file())
     if "colleo" not in sys.modules:
         package = types.ModuleType("colleo")

@@ -183,7 +183,7 @@ class Words:
             return f"{t.tm_mon}月{t.tm_mday}日"
         if self.code == "ko":
             return f"{t.tm_mon}월 {t.tm_mday}일"
-        return time.strftime("%-d %b", t)
+        return f"{t.tm_mday} {time.strftime('%b', t)}"
 
     def table(self):
         """English to what is shown, for the pages. Only sentences that change."""

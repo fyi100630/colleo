@@ -67,6 +67,8 @@ def explain(tail):
 
 
 def log_path():
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Colleo" / "brain.log"
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "colleo" / "brain.log"
 
 
