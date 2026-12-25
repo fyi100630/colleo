@@ -97,30 +97,46 @@ def plan(
     return out
 
 
+def workshop() -> Path:
+    """Where the copies of colleagues lie. Not below `~/.colleo`, as elsewhere:
+    that folder is marked so that nothing in the lock can look into it, and
+    what lies in a marked folder is marked too."""
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "ColleoWork"
+
+
 _trying = threading.Lock()
+_said: list[str] = []  # all that the last try said, for `report`
 
 
 def missing() -> str:
+    """Why this computer cannot lock a colleague in, or ""."""
     with _trying:
         return _missing()
 
 
+def report() -> str:
+    """The same with everything that helps to find out why."""
+    why = missing()
+    return "\n".join([why or "lock OK", *_said])
+
+
 @functools.cache
 def _missing() -> str:
-    """Why this computer cannot lock a colleague in, or "". It is tried, from
-    the inside, once per run of Colleo: what must be closed is closed, or
-    nobody starts."""
+    """It is tried, from the inside, once per run of Colleo: what must be
+    closed is closed, or nobody starts."""
+    _said.clear()
     exe = client()
     if exe is None:
         return "colleagues need the installed Colleo: this one has no colleo-windows.exe"
-    base = Path.home() / ".colleo" / "lock"
+    base, hidden = workshop() / "lock", Path.home() / ".colleo"
+    secret = hidden / "lock-secret"
     shutil.rmtree(base, ignore_errors=True)
     try:
         steer = base / "state" / "tool"
-        for p in (base / "work", base / "tmp", steer):
-            p.mkdir(parents=True)
+        for p in (base / "work", base / "tmp", steer, hidden):
+            p.mkdir(parents=True, exist_ok=True)
         (steer / "settings.json").write_text("{}\n", encoding="utf-8")
-        (base / "secret").write_text("secret", encoding="utf-8")
+        secret.write_text("secret", encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="colleo-") as other:
             users = Path(other) / "file.txt"
             users.write_text("yours", encoding="utf-8")
@@ -128,24 +144,32 @@ def _missing() -> str:
                 about = {
                     "write": [str(base / "work"), str(base / "tmp"), str(base / "state")],
                     "keep": [str(steer / "settings.json")],
-                    "secret": [str(base.parent)],
+                    "secret": [str(hidden)],
                     "chore": chore,
                     "programs": [str(exe)],
                 }
-                tries = [str(base / "work"), str(steer / "settings.json"), str(base / "secret"), str(Path.home())]
+                tries = [str(base / "work"), str(steer / "settings.json"), str(secret), str(Path.home())]
                 argv = [str(exe), "locked", json.dumps(about), "--", str(exe), "lock-probe", *tries, str(os.getpid())]
-                r = subprocess.run(
-                    [*argv, *([str(users)] if chore else [])],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S,
-                )  # fmt: skip
+                r = _run([*argv, *([str(users)] if chore else [])])
                 if r.returncode:
                     why = (r.stdout.strip() or r.stderr.strip() or f"code {r.returncode}").splitlines()
-                    return f"the lock around colleagues does not hold on this computer: {'; '.join(why[:3])[:300]}"
+                    seen = [str(base), str(base / "work"), str(steer), str(steer / "settings.json"), str(hidden)]
+                    _said.extend([f"for a {'chore' if chore else 'colleague'}, code {r.returncode}:", *why])
+                    _said.extend((r.stderr.strip() if r.stdout.strip() else "").splitlines())
+                    _said.extend(_run([str(exe), "lock-state", *seen]).stdout.splitlines())
+                    return f"the lock around colleagues does not hold on this computer: {'; '.join(why)[:600]}"
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"the lock around colleagues could not be tried: {type(exc).__name__}"
+        return f"the lock around colleagues could not be tried: {type(exc).__name__}: {exc}"[:600]
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        secret.unlink(missing_ok=True)
     return ""
+
+
+def _run(argv: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S
+    )  # fmt: skip
 
 
 def argv(command: list[str], *about, tools: str | None = None) -> list[str]:
@@ -166,3 +190,8 @@ def shell(command: str, own_settings: bool = False) -> list[str]:
     exe = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     bare = [] if own_settings else ["-NoProfile"]
     return [exe, *bare, "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command + _ENDS]
+
+
+if __name__ == "__main__":  # python -I -m colleo.team.lock_windows
+    print(report())
+    sys.exit(bool(missing()))

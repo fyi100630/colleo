@@ -75,7 +75,10 @@ tries from the inside to write outside its folder, to read a secret, to change,
 delete or move what steers the user's own agents, to reach Colleo's process,
 the user's desktop and Explorer and, for a chore, to read a file of the user's
 and to start a program. If one of these works, no colleague starts and the app
-says which. The lock gives `.claude`, `.codex` and `.gemini` in the home folder
+says which. `brain\python\python.exe -I -m colleo.team.lock_windows` in the
+install folder prints the whole report: each step that failed with Windows' own
+error number, and the access list and label of every folder it was about.
+The copies colleagues work in are in `%LOCALAPPDATA%\ColleoWork`. The lock gives `.claude`, `.codex` and `.gemini` in the home folder
 an entry for a number only it uses and the low label, and `.ssh`, `.aws`,
 `.colleo` and the like a label that keeps programs at the low level from reading
 them. The user's own access does not change.

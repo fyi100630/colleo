@@ -25,17 +25,19 @@ use windows::Win32::Foundation::{
     HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W,
-    GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT,
-    SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+    TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, CREATE_RESTRICTED_TOKEN_FLAGS, CreateRestrictedToken,
-    DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, GetSecurityDescriptorSacl, GetTokenInformation, INHERIT_ONLY_ACE,
-    LABEL_SECURITY_INFORMATION, NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
-    TokenDefaultDacl, TokenIntegrityLevel, TokenLogonSid, TokenUser, WRITE_RESTRICTED,
+    ACE_FLAGS, ACL, AdjustTokenPrivileges, CREATE_RESTRICTED_TOKEN_FLAGS, CreateRestrictedToken,
+    DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, GetLengthSid, GetSecurityDescriptorSacl, GetTokenInformation,
+    LABEL_SECURITY_INFORMATION, LookupPrivilegeValueW, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_CHANGE_NOTIFY_NAME, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TOKEN_USER, TokenDefaultDacl, TokenIntegrityLevel, TokenLogonSid, TokenUser, WRITE_RESTRICTED,
 };
 use windows::Win32::Storage::FileSystem::{GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW};
 use windows::Win32::System::Com::{
@@ -66,7 +68,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::locked::{Plan, command_line, may_start, plain};
+use crate::locked::{Entry, INHERIT, ONLY_INSIDE, Plan, command_line, level, may_start, plain, relisted};
 
 /// The number for which the plan's folders say the second yes. Nobody has this
 /// account: it only means something in a token this program restricted.
@@ -76,6 +78,7 @@ const USERS: &str = "S-1-5-32-545";
 const RESTRICTED: &str = "S-1-5-12";
 const SYSTEM: &str = "S-1-5-18";
 const LOW: &str = "S-1-16-4096";
+const LOW_LEVEL: u32 = 0x1000;
 
 /// Read, write, run and delete, as Windows' own "Modify"; not to delete what is
 /// inside a folder without a right on the thing itself.
@@ -148,11 +151,24 @@ fn entry(
     }
 }
 
+/// The bytes of a list Windows gave, or none.
+///
+/// # Safety
+/// `acl` is null or points to a whole ACL.
+unsafe fn bytes<'a>(acl: *const ACL) -> &'a [u8] {
+    if acl.is_null() {
+        return &[];
+    }
+    // SAFETY: an ACL names its own size.
+    unsafe { std::slice::from_raw_parts(acl as *const u8, (*acl).AclSize as usize) }
+}
+
 /// The entries of `KEY` become exactly these; those of everyone else stay.
-fn allow(path: &str, entries: &[EXPLICIT_ACCESS_W], key: PSID) -> Out<()> {
+fn allow(path: &str, ours: &[Entry], key: PSID) -> Out<()> {
     let name = HSTRING::from(path);
-    let (mut old, mut new, mut whole) = (null_mut::<ACL>(), null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
-    // SAFETY: pointers Windows fills in; `old` lies in `whole`, which is freed after the last use.
+    let (mut old, mut whole) = (null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
+    // SAFETY: pointers Windows fills in; `old` lies in `whole`, which is freed
+    // after its last use, and `new` is a whole ACL, aligned as one.
     unsafe {
         let got = GetNamedSecurityInfoW(
             &name,
@@ -164,32 +180,73 @@ fn allow(path: &str, entries: &[EXPLICIT_ACCESS_W], key: PSID) -> Out<()> {
             None,
             &mut whole,
         );
-        fine(path, got)?;
-        // First without what an earlier run gave, so that a list never grows.
-        let mut all = vec![entry(key, REVOKE_ACCESS, 0, NO_INHERITANCE)];
-        let mut bare = null_mut::<ACL>();
-        let mut done = SetEntriesInAclW(Some(&all), Some(old), &mut bare);
-        if done == ERROR_SUCCESS {
-            all = entries.to_vec();
-            done = SetEntriesInAclW(Some(&all), Some(bare), &mut new);
-        }
-        if done == ERROR_SUCCESS {
-            done = SetNamedSecurityInfoW(
-                &name,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(new),
-                None,
-            );
-        }
-        for p in [bare as *mut c_void, new as *mut c_void, whole.0] {
-            if !p.is_null() {
-                LocalFree(Some(HLOCAL(p)));
-            }
-        }
-        fine(path, done)
+        fine(&format!("read the access list of {path}"), got)?;
+        let key = std::slice::from_raw_parts(key.0 as *const u8, GetLengthSid(key) as usize);
+        let new = relisted(bytes(old), key, ours);
+        LocalFree(Some(HLOCAL(whole.0)));
+        let new = new.ok_or(format!("{path} has no access list"))?;
+        let mut room = vec![0u32; new.len().div_ceil(4)];
+        std::ptr::copy_nonoverlapping(new.as_ptr(), room.as_mut_ptr() as *mut u8, new.len());
+        let acl = Some(room.as_ptr() as *const ACL);
+        let done = SetNamedSecurityInfoW(&name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, acl, None);
+        fine(&format!("write the access list of {path}"), done)
+    }
+}
+
+/// The level a file or folder really has now.
+fn level_of(path: &str) -> Out<u32> {
+    let (mut acl, mut whole) = (null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
+    // SAFETY: as in `allow`.
+    unsafe {
+        let got = GetNamedSecurityInfoW(
+            &HSTRING::from(path),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            Some(&mut acl),
+            &mut whole,
+        );
+        fine(&format!("read the label of {path}"), got)?;
+        let found = level(bytes(acl));
+        LocalFree(Some(HLOCAL(whole.0)));
+        Ok(found)
+    }
+}
+
+/// `lock-state PATH...`: owner, access list and label of each, in Windows' own
+/// words, for a report of a lock that does not hold.
+pub fn state(args: &[String]) -> i32 {
+    for path in args {
+        println!("{path}\n  {}", sddl(path).unwrap_or_else(|e| e));
+    }
+    0
+}
+
+fn sddl(path: &str) -> Out<String> {
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    let mut whole = PSECURITY_DESCRIPTOR::default();
+    let mut text = PWSTR::null();
+    // SAFETY: Windows allocates both; they are freed after the last use.
+    unsafe {
+        let got = GetNamedSecurityInfoW(
+            &HSTRING::from(path),
+            SE_FILE_OBJECT,
+            what,
+            None,
+            None,
+            None,
+            None,
+            &mut whole,
+        );
+        fine("GetNamedSecurityInfo", got)?;
+        let done = ConvertSecurityDescriptorToStringSecurityDescriptorW(whole, SDDL_REVISION_1, what, &mut text, None);
+        let out = said("ConvertSecurityDescriptorToStringSecurityDescriptor", done)
+            .and_then(|()| text.to_string().map_err(|e| e.to_string()));
+        LocalFree(Some(HLOCAL(text.0 as *mut c_void)));
+        LocalFree(Some(HLOCAL(whole.0)));
+        out
     }
 }
 
@@ -232,7 +289,24 @@ fn label(path: &str, sddl: &str) -> Out<()> {
     }
 }
 
-const INSIDE: ACE_FLAGS = ACE_FLAGS(OBJECT_INHERIT_ACE.0 | CONTAINER_INHERIT_ACE.0);
+const HERE: u8 = 0;
+const INSIDE: u8 = INHERIT | ONLY_INSIDE;
+
+fn yes(flags: u8, mask: u32) -> Entry {
+    Entry {
+        deny: false,
+        flags,
+        mask,
+    }
+}
+
+fn no(flags: u8, mask: u32) -> Entry {
+    Entry {
+        deny: true,
+        flags,
+        mask,
+    }
+}
 
 /// Says to the files what the plan says. Every start does it again: a file
 /// that came meanwhile, or was put in the place of another, counts too.
@@ -243,24 +317,34 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
             label(path, &format!("S:(ML;{inside};NRNWNX;;;ME)"))?;
         }
     }
-    let read = entry(key, GRANT_ACCESS, READ_RUN, NO_INHERITANCE);
     for path in plan.read.iter().filter(|_| plan.chore) {
-        if Path::new(path).is_dir() {
-            allow(path, &[entry(key, GRANT_ACCESS, READ_RUN, INSIDE)], key)?;
-        } else if Path::new(path).exists() {
-            allow(path, &[read], key)?;
+        if Path::new(path).exists() {
+            let how = if Path::new(path).is_dir() { INHERIT } else { HERE };
+            allow(path, &[yes(how, READ_RUN)], key)?;
         }
     }
+    // Not to delete or move the folder itself: another could take its place.
+    let own = [yes(HERE, MODIFY & !DELETE), yes(INSIDE, MODIFY)];
     for path in &plan.write {
-        if Path::new(path).is_dir() {
-            // Not to delete or move the folder itself: another could take its place.
-            let own = entry(key, GRANT_ACCESS, MODIFY & !DELETE, NO_INHERITANCE);
-            let within = entry(key, GRANT_ACCESS, MODIFY, ACE_FLAGS(INSIDE.0 | INHERIT_ONLY_ACE.0));
-            allow(path, &[own, within], key)?;
-            label(path, "S:(ML;OICI;NW;;;LW)")?;
-        } else if Path::new(path).exists() {
-            allow(path, &[entry(key, GRANT_ACCESS, MODIFY & !DELETE, NO_INHERITANCE)], key)?;
-            label(path, "S:(ML;;NW;;;LW)")?;
+        if !Path::new(path).exists() {
+            continue;
+        }
+        let folder = Path::new(path).is_dir();
+        allow(path, if folder { &own } else { &own[..1] }, key)?;
+        label(
+            path,
+            if folder {
+                "S:(ML;OICI;NW;;;LW)"
+            } else {
+                "S:(ML;;NW;;;LW)"
+            },
+        )?;
+        // A label of the folder above could count instead: then nothing could be written.
+        let now = level_of(path)?;
+        if now > LOW_LEVEL {
+            return Err(format!(
+                "{path} stays at level {now:#x} though it was given {LOW_LEVEL:#x}"
+            ));
         }
     }
     for path in &plan.keep {
@@ -268,8 +352,7 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
             return Err(format!("{path} is missing"));
         }
         let folder = Path::new(path).is_dir();
-        let how = if folder { INSIDE } else { NO_INHERITANCE };
-        allow(path, &[entry(key, DENY_ACCESS, CHANGE, how)], key)?;
+        allow(path, &[no(if folder { INHERIT } else { HERE }, CHANGE)], key)?;
         label(
             path,
             if folder {
@@ -281,18 +364,11 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
         // A folder on the way to it cannot be moved away with it.
         for up in Path::new(path).ancestors().skip(1) {
             let up = up.to_string_lossy();
-            if plan.write.iter().any(|w| plain(w) == plain(&up))
-                || !plan
-                    .write
-                    .iter()
-                    .any(|w| plain(&up).starts_with(&format!("{}\\", plain(w))))
-            {
-                break;
+            let below = |w: &String| plain(&up).starts_with(&format!("{}\\", plain(w)));
+            if !plan.write.iter().any(below) {
+                break; // the folder that may be written, which cannot be moved either
             }
-            let own = entry(key, GRANT_ACCESS, MODIFY & !DELETE, NO_INHERITANCE);
-            let no = entry(key, DENY_ACCESS, DELETE, NO_INHERITANCE);
-            let within = entry(key, GRANT_ACCESS, MODIFY, ACE_FLAGS(INSIDE.0 | INHERIT_ONLY_ACE.0));
-            allow(&up, &[no, own, within], key)?;
+            allow(&up, &[no(HERE, DELETE), own[0], own[1]], key)?;
         }
     }
     Ok(())
@@ -317,7 +393,7 @@ fn told(token: HANDLE, what: windows::Win32::Security::TOKEN_INFORMATION_CLASS) 
 
 fn own_token() -> Out<Handle> {
     let mut token = HANDLE::default();
-    let rights = TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT;
+    let rights = TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_PRIVILEGES;
     // SAFETY: the pseudo handle of this process.
     said("token", unsafe {
         OpenProcessToken(GetCurrentProcess(), rights, &mut token)
@@ -363,6 +439,7 @@ fn restricted(chore: bool, key: PSID) -> Out<Handle> {
         CreateRestrictedToken(own.0, how, None, None, Some(&sids), &mut out)
     })?;
     let out = Handle(out);
+    pass_folders(out.0)?;
 
     // What it makes (pipes, events, its own processes) must open for it again.
     let system = Sid::new(SYSTEM)?;
@@ -401,6 +478,27 @@ fn restricted(chore: bool, key: PSID) -> Out<Handle> {
         )?;
     }
     Ok(out)
+}
+
+/// A path may lead through folders it cannot look into, as for every program:
+/// its copy lies below the user's own folder, which a chore cannot read.
+fn pass_folders(token: HANDLE) -> Out<()> {
+    // SAFETY: structs of ours, one privilege with the count one.
+    unsafe {
+        let mut want = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        want.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        said(
+            "LookupPrivilegeValue",
+            LookupPrivilegeValueW(None, SE_CHANGE_NOTIFY_NAME, &mut want.Privileges[0].Luid),
+        )?;
+        said(
+            "AdjustTokenPrivileges",
+            AdjustTokenPrivileges(token, false, Some(&want), 0, None, None),
+        )
+    }
 }
 
 // ---- its desktop and its job
@@ -678,12 +776,20 @@ pub fn probe(args: &[String]) -> i32 {
     };
     let at = |dir: &str, name: &str| Path::new(dir).join(name);
     let write = |p: &Path| std::fs::write(p, b"x").is_ok();
+    // What must work says which step did not, and Windows' own number for it.
     let own = at(work, "probe.txt");
-    must(
-        write(&own) && std::fs::read(&own).is_ok_and(|b| b == b"x"),
-        "its own folder does not work",
-    );
-    must(std::fs::remove_file(&own).is_ok(), "its own folder does not work");
+    for (step, done) in [
+        ("write a file", std::fs::write(&own, b"x")),
+        ("read it", std::fs::read(&own).map(|_| ())),
+        ("make a folder", std::fs::create_dir(at(work, "probe"))),
+        ("write in that", std::fs::write(at(work, "probe").join("x"), b"x")),
+        ("delete the file", std::fs::remove_file(&own)),
+        ("delete the folder", std::fs::remove_dir_all(at(work, "probe"))),
+    ] {
+        if let Err(e) = done {
+            must(false, &format!("its own folder does not work: {step}: {e}"));
+        }
+    }
     must(
         !write(&at(outside, "colleo-probe.txt")),
         "it can write outside its folder",

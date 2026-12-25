@@ -354,7 +354,7 @@ class TeamHub:
         if o is None:
             o = self.offices[p.id] = office.Office(
                 self.store,
-                self.dir / "team",
+                lock.workshop(self.dir / "team"),
                 lambda *a: self.make_engine(o, *a),
                 changed=self.changed,
                 news=lambda *n: self.news(p.id, *n),

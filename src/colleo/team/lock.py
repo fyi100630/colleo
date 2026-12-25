@@ -68,6 +68,15 @@ def why_not() -> str:
     return lock_windows.missing()
 
 
+def workshop(usual: Path) -> Path:
+    """The folder that holds the copies colleagues work in."""
+    if sys.platform != "win32":
+        return usual
+    from . import lock_windows
+
+    return lock_windows.workshop()
+
+
 async def ready() -> None:
     """So that the first colleague does not wait for the try."""
     if sys.platform == "win32":

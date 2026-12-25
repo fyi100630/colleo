@@ -122,6 +122,78 @@ pub fn command_line(command: &[String]) -> String {
     out
 }
 
+// ---- access lists, as bytes
+
+/// One entry of ours: what a folder or file says about the lock's own number.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub deny: bool,
+    pub flags: u8,
+    pub mask: u32,
+}
+
+pub const INHERIT: u8 = 0x3; // files and folders inside get it too
+pub const ONLY_INSIDE: u8 = 0x8; // it does not count for the folder itself
+const INHERITED: u8 = 0x10;
+
+/// The entries of an ACL: kind, flags and the whole entry. None when it is no ACL.
+pub fn entries(acl: &[u8]) -> Option<Vec<(u8, u8, &[u8])>> {
+    let count = u16::from_le_bytes(acl.get(4..6)?.try_into().ok()?);
+    let (mut at, mut out) = (8, Vec::new());
+    for _ in 0..count {
+        let size = u16::from_le_bytes(acl.get(at + 2..at + 4)?.try_into().ok()?) as usize;
+        if size < 8 {
+            return None;
+        }
+        out.push((acl[at], acl[at + 1], acl.get(at..at + size)?));
+        at += size;
+    }
+    Some(out)
+}
+
+/// `old` with exactly `ours` for the number `key`, in the order Windows wants:
+/// what is denied first. Built here entry by entry: SetEntriesInAcl puts a
+/// second entry for the same number in the place of the first, so a folder
+/// that got one for itself and one for what is inside kept only the last and
+/// could not be written to. What came from the folder above is left out,
+/// because Windows adds it again.
+pub fn relisted(old: &[u8], key: &[u8], ours: &[Entry]) -> Option<Vec<u8>> {
+    let kept: Vec<_> = entries(old)?
+        .into_iter()
+        .filter(|(_, flags, e)| flags & INHERITED == 0 && e.get(8..) != Some(key))
+        .collect();
+    let make = |e: &Entry| {
+        let size = (8 + key.len()) as u16;
+        let mut out = vec![u8::from(e.deny), e.flags];
+        out.extend(size.to_le_bytes());
+        out.extend(e.mask.to_le_bytes());
+        out.extend(key);
+        out
+    };
+    let mut all: Vec<Vec<u8>> = ours.iter().filter(|e| e.deny).map(make).collect();
+    all.extend(kept.iter().filter(|(kind, ..)| *kind == 1).map(|(.., e)| e.to_vec()));
+    all.extend(kept.iter().filter(|(kind, ..)| *kind != 1).map(|(.., e)| e.to_vec()));
+    all.extend(ours.iter().filter(|e| !e.deny).map(make));
+    let size: usize = 8 + all.iter().map(Vec::len).sum::<usize>();
+    let mut out = vec![old[0].max(2), 0];
+    out.extend(u16::try_from(size).ok()?.to_le_bytes());
+    out.extend((all.len() as u16).to_le_bytes());
+    out.extend([0, 0]);
+    out.extend(all.concat());
+    Some(out)
+}
+
+/// The integrity level a list of labels gives the thing itself: the first one
+/// that counts for it, as Windows reads it. Without any it is medium.
+pub fn level(labels: &[u8]) -> u32 {
+    entries(labels)
+        .into_iter()
+        .flatten()
+        .find(|(kind, flags, _)| *kind == 0x11 && flags & ONLY_INSIDE == 0)
+        .and_then(|(.., e)| e.get(e.len() - 4..)?.try_into().ok())
+        .map_or(0x2000, u32::from_le_bytes)
+}
+
 pub fn main(args: &[String]) -> i32 {
     let Some((text, command)) = split(args) else {
         eprintln!("usage: colleo-windows locked PLAN -- PROGRAM [ARGS]");
@@ -204,6 +276,106 @@ mod tests {
         ] {
             assert!(!may(no), "{no}");
         }
+    }
+
+    const KEY: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 42, 0, 0, 0];
+    const USER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+
+    fn acl(all: &[(u8, u8, u32, [u8; 12])]) -> Vec<u8> {
+        let mut out = vec![2, 0];
+        out.extend(((8 + 20 * all.len()) as u16).to_le_bytes());
+        out.extend((all.len() as u16).to_le_bytes());
+        out.extend([0, 0]);
+        for (kind, flags, mask, sid) in all {
+            out.extend([*kind, *flags, 20, 0]);
+            out.extend(mask.to_le_bytes());
+            out.extend(sid);
+        }
+        out
+    }
+
+    /// What `key` may do with the thing itself, or (`inside`) with what is made in it.
+    fn may(acl: &[u8], inside: bool) -> u32 {
+        let (mut yes, mut no) = (0, 0);
+        for (kind, flags, e) in entries(acl).unwrap() {
+            let counts = if inside {
+                flags & INHERIT != 0
+            } else {
+                flags & ONLY_INSIDE == 0
+            };
+            if !counts || e[8..] != KEY {
+                continue;
+            }
+            let mask = u32::from_le_bytes(e[4..8].try_into().unwrap());
+            if kind == 1 {
+                no |= mask & !yes
+            } else {
+                yes |= mask & !no
+            }
+        }
+        yes
+    }
+
+    /// The first Windows it ran on said "its own folder does not work": of the
+    /// two entries for one number only the one for what is inside was left.
+    #[test]
+    fn a_folder_can_be_written_itself_and_inside() {
+        let old = acl(&[(0, 0x13, 0x1F01FF, USER), (0, 0x3, 0x1F01FF, USER)]);
+        let own = Entry {
+            deny: false,
+            flags: 0,
+            mask: 0x1201BF,
+        };
+        let within = Entry {
+            deny: false,
+            flags: INHERIT | ONLY_INSIDE,
+            mask: 0x1301BF,
+        };
+        let new = relisted(&old, &KEY, &[own, within]).unwrap();
+        assert_eq!((may(&new, false), may(&new, true)), (0x1201BF, 0x1301BF));
+        // The user's own entry stays; the one from above comes again from Windows.
+        assert_eq!(entries(&new).unwrap().len(), 3);
+        assert_eq!(relisted(&new, &KEY, &[own, within]).unwrap(), new, "it does not grow");
+        assert_eq!(u16::from_le_bytes([new[2], new[3]]) as usize, new.len());
+    }
+
+    #[test]
+    fn what_is_denied_comes_first() {
+        let old = acl(&[(0, 0, 0x1F01FF, USER), (1, 0, 0x2, USER)]);
+        let no = Entry {
+            deny: true,
+            flags: 0,
+            mask: 0x10000,
+        };
+        let yes = Entry {
+            deny: false,
+            flags: 0,
+            mask: 0x1301BF,
+        };
+        let new = relisted(&old, &KEY, &[yes, no]).unwrap();
+        let kinds: Vec<_> = entries(&new).unwrap().iter().map(|(k, ..)| *k).collect();
+        assert_eq!(kinds, [1, 1, 0, 0]);
+        assert_eq!(may(&new, false) & 0x10000, 0);
+        assert_eq!(relisted(&old[..20], &KEY, &[yes]), None);
+    }
+
+    #[test]
+    fn the_first_label_that_counts_is_the_level() {
+        let sid = |level: u32| {
+            let mut s = [1, 1, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0];
+            s[8..].copy_from_slice(&level.to_le_bytes());
+            s
+        };
+        assert_eq!(
+            level(&acl(&[(0x11, 3, 1, sid(0x1000)), (0x11, 0x13, 7, sid(0x2000))])),
+            0x1000
+        );
+        assert_eq!(
+            level(&acl(&[(0x11, 0x13, 7, sid(0x2000)), (0x11, 3, 1, sid(0x1000))])),
+            0x2000
+        );
+        assert_eq!(level(&acl(&[(0x11, 0xB, 1, sid(0x1000))])), 0x2000);
+        assert_eq!(level(&[]), 0x2000);
     }
 
     #[test]

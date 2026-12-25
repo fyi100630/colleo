@@ -63,32 +63,56 @@ def test_a_link_in_place_of_a_steering_file_is_refused(home, tmp_path):
         plan(home, tmp_path)
 
 
-def test_nobody_starts_when_the_lock_does_not_hold(tmp_path, monkeypatch):
-    client = tmp_path / "colleo-windows.exe"
-    client.touch()
-    monkeypatch.setenv("COLLEO_APPRUN", str(client))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    ran = []
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    exe = tmp_path / "colleo-windows.exe"
+    exe.touch()
+    monkeypatch.setenv("COLLEO_APPRUN", str(exe))
+    for name in ("HOME", "USERPROFILE"):  # Windows reads the second
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    lock_windows._missing.cache_clear()
+    yield exe
+    lock_windows._missing.cache_clear()
+
+
+def test_nobody_starts_when_the_lock_does_not_hold(client, tmp_path, monkeypatch):
+    tried = []
 
     def run(argv, **_):
-        ran.append(argv)
+        if argv[1] == "lock-state":
+            return subprocess.CompletedProcess(argv, 0, "work\n  O:SYD:(A;;FA;;;SY)\n", "")
         about = json.loads(argv[2])
+        tried.append(about)
         assert about["secret"] == [str(tmp_path / ".colleo")] and argv[3] == "--" and argv[5] == "lock-probe"
         return subprocess.CompletedProcess(
             argv, int(about["chore"]), "a chore can start programs\n" * about["chore"], ""
         )
 
     monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(lock.LockUnavailable, match="does not hold on this computer: a chore can start programs"):
+        lock_windows.argv(["x"], tmp_path, tmp_path, None, tmp_path, (), ((), ()), ())
+    assert (
+        len(tried) == 2
+        and not list((tmp_path / ".colleo").iterdir())
+        and not (tmp_path / "local/ColleoWork/lock").exists()
+    )
+    # For whoever looks for the reason: which try, and what the folders say.
+    assert "for a chore, code 1:" in lock_windows.report() and "O:SYD:" in lock_windows.report()
+    monkeypatch.setenv("COLLEO_APPRUN", "")
     lock_windows._missing.cache_clear()
-    try:
-        with pytest.raises(lock.LockUnavailable, match="does not hold on this computer: a chore can start programs"):
-            lock_windows.argv(["x"], tmp_path, tmp_path, None, tmp_path, (), ((), ()), ())
-        assert len(ran) == 2 and not (tmp_path / ".colleo/lock").exists()
-        monkeypatch.setenv("COLLEO_APPRUN", "")
-        lock_windows._missing.cache_clear()
-        assert "need the installed Colleo" in lock_windows.missing()
-    finally:
-        lock_windows._missing.cache_clear()
+    assert "need the installed Colleo" in lock_windows.missing()
+
+
+def test_no_copy_lies_in_a_folder_the_lock_hides(home, tmp_path, monkeypatch):
+    """What lies below a folder marked as secret is marked with it, and could not be written."""
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData/Local"))
+    monkeypatch.setattr(lock.sys, "platform", "win32")
+    place = lock.workshop(home / ".colleo/team")
+    hidden = [home / n for n in (*lock._SECRET, *lock_windows.SECRET)]
+    assert not any(place == h or place.is_relative_to(h) or h.is_relative_to(place) for h in hidden)
+    monkeypatch.setattr(lock.sys, "platform", "linux")
+    assert lock.workshop(home / ".colleo/team") == home / ".colleo/team"
 
 
 def test_commands_that_prove_nothing_are_known_in_powershell_too():
