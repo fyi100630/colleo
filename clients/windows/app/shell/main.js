@@ -190,10 +190,11 @@ function through(v, on) {
 // Windows sends a click to a see-through window wherever it is. So a window
 // takes them only while the pointer is over a part of it that is really there.
 function follow() {
+  if (leaving) return; // the windows are gone
   const p = screen.getCursorScreenPoint();
   let near = false;
   for (const v of views.values()) {
-    if (v.kind === "plain" || !v.win.isVisible()) continue;
+    if (v.kind === "plain" || v.win.isDestroyed() || !v.win.isVisible()) continue;
     near = true;
     if (v.held) continue; // the user moves it
     const x = p.x - v.bounds.x, y = p.y - v.bounds.y;
@@ -337,7 +338,7 @@ const DOES = {
     n.show();
   },
   sound(m) { toSound(m.fn, ...m.args); },
-  quit() { leaving = true; tray?.destroy(); for (const v of views.values()) v.win.destroy(); python.stdin.end(); setTimeout(() => app.exit(0), 8000); },
+  quit() { leaving = true; tray?.destroy(); for (const v of views.values()) v.win.destroy(); views.clear(); python.stdin.end(); setTimeout(() => app.exit(0), 8000); },
 };
 
 ipcMain.on("said", (event, value) => {

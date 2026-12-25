@@ -2,10 +2,12 @@
 displays, what it says to the shell, its own QR codes and updates. A recorder
 stands in for Electron; nothing is captured, clicked or sent."""
 
+import contextlib
 import hashlib
 import importlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -463,7 +465,7 @@ def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round()
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-@pytest.mark.parametrize("name", ["main.js", "preload.js", "sound.js", "worklet.js"])
+@pytest.mark.parametrize("name", ["main.js", "browser.js", "preload.js", "sound.js", "worklet.js"])
 def test_the_shells_scripts_parse(name):
     out = subprocess.run(["node", "--check", APP / "shell" / name], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
@@ -498,8 +500,6 @@ def test_the_package_turns_electrons_side_doors_off_and_pins_what_it_downloads(t
 
 def test_every_settings_page_is_made_without_what_only_unix_has(ui, monkeypatch):
     """`os.sysconf` is not on Windows: the settings could not have opened."""
-    import os
-
     for name in ("sysconf", "getuid", "killpg", "uname"):
         monkeypatch.delattr(os, name, raising=False)
     monkeypatch.setattr(app.win32, "memory", lambda: 8 << 30)
@@ -600,3 +600,37 @@ def test_the_setup_of_a_tool_says_when_it_is_through(tmp_path, monkeypatch):
     assert p.set_up("antigravity", tmp_path) == "" and not p.set_up_ended("antigravity", tmp_path)
     window.poll = lambda: 1  # the user closed it
     assert p.set_up_ended("antigravity", tmp_path)
+
+
+NODE = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+
+
+def node(script):
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ELECTRON") or sys.platform == "win32", reason="needs ELECTRON=/path/to/electron"
+)
+def test_colleo_ends_when_it_is_told_to(tmp_path):
+    """`Colleo.exe --quit` left it running, behind a message about an object that has been destroyed."""
+    env = os.environ | {"HOME": str(tmp_path), "COLLEO_USER_DATA": str(tmp_path / "u"), "COLLEO_UI_DEBUG": "1"}
+    env |= {f"XDG_{k}_HOME": str(tmp_path / k) for k in ("CONFIG", "DATA", "STATE")}
+    start = [str(ROOT / "scripts/windows-app.sh"), "--no-sandbox", "--disable-gpu"]
+    log = tmp_path / "log"
+    with log.open("w") as f:
+        app_ = subprocess.Popen([*start, "--settings"], env=env, stdout=f, stderr=f, start_new_session=True)
+    try:
+        end = time.monotonic() + 20
+        while not list(tmp_path.glob("CONFIG/*/*.json")) and time.monotonic() < end:
+            time.sleep(0.2)
+        time.sleep(3)
+        assert app_.poll() is None, log.read_text()[-2000:]
+        subprocess.run([*start, "--quit"], env=env, capture_output=True, timeout=20)
+        assert app_.wait(7) == 0  # before the shell gives up waiting for the rest of the app
+        assert "has been destroyed" not in log.read_text() and "Uncaught" not in log.read_text()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(app_.pid, 9)
