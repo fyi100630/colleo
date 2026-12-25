@@ -465,7 +465,9 @@ def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round()
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-@pytest.mark.parametrize("name", ["main.js", "through.js", "browser.js", "preload.js", "sound.js", "worklet.js"])
+@pytest.mark.parametrize(
+    "name", ["main.js", "fade.js", "through.js", "browser.js", "preload.js", "sound.js", "worklet.js"]
+)
 def test_the_shells_scripts_parse(name):
     out = subprocess.run(["node", "--check", APP / "shell" / name], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
@@ -646,6 +648,31 @@ def node(script):
     return json.loads(out.stdout)
 
 
+def test_no_window_is_made_see_through_as_a_whole():
+    """After SetLayeredWindowAttributes, which is what Electron's `setOpacity` and `opacity` are, Windows takes no
+    picture of a see-through window from UpdateLayeredWindow, and without a graphics card Chromium has no other
+    way: every window of Colleo was there, took clicks, and could not be seen."""
+    for file in (APP / "shell").glob("*.js"):
+        code = re.sub(r"^\s*//.*$", "", file.read_text(encoding="utf-8"), flags=re.M)
+        assert not re.search(r"\.setOpacity\(|getOpacity", code), file.name
+    main = (APP / "shell/main.js").read_text(encoding="utf-8")
+    assert "opacity:" not in main.split("new BrowserWindow({")[1].split("webPreferences")[0]
+
+
+@NODE
+def test_a_floating_window_comes_and_goes_in_its_page():
+    shell = json.dumps(str(APP / "shell/fade.js"))
+    said = node(f"""
+      const {{fade}} = require({shell});
+      const ran = [], r = {{ style: {{}}, animate: (k, o) => {{ ran.push([...k.opacity, o.duration]); return {{ cancel() {{ ran.push("cut"); }} }}; }} }};
+      globalThis.window = globalThis; globalThis.document = {{ documentElement: r }};
+      globalThis.getComputedStyle = () => ({{ opacity: "0.4" }});
+      const at = [];
+      for (const [on, ms, fresh] of [[true, 180, true], [false, 220, false], [true, 0, true]]) {{ eval(fade(on, ms, fresh)); at.push(r.style.opacity); }}
+      console.log(JSON.stringify([ran, at]));""")
+    assert said == [[[0, 1, 180], "cut", ["0.4", 0, 220], "cut"], [1, 0, 1]]
+
+
 @NODE
 def test_a_click_that_comes_from_nowhere_lands_on_the_window():
     """A finger or a program puts the pointer there and clicks at once. The settings let it through to
@@ -667,6 +694,11 @@ def test_a_click_that_comes_from_nowhere_lands_on_the_window():
     )
     #        away   card  shadow through  away   bar   below it
     assert said == [True, True, False, False, False, True, False]
+    # Drawn without a graphics card, Windows itself lets clicks through where nothing is.
+    said = node(
+        f"const {{takes}} = require({shell}); console.log(JSON.stringify({asked}.map(([v, p]) => takes(v, p, true))))"
+    )
+    assert said == [True, True, True, False, True, True, True]
 
 
 @NODE

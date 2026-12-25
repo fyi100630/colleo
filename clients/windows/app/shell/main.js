@@ -13,6 +13,7 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
+const { fade } = require("./fade");
 const { takes } = require("./through");
 const {
   app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen,
@@ -178,14 +179,30 @@ function make(m) {
   if (process.env.COLLEO_UI_DEBUG) {
     win.webContents.on("console-message", (e) => process.stderr.write(`page ${m.url}: ${e.message} (${e.sourceId}:${e.lineNumber})\n`));
   }
-  if (v.kind !== "plain") through(v, true);
+  if (v.kind !== "plain") through(v, !pictures || v.through);
   win.loadURL(m.url);
+}
+
+// Without a graphics card Chromium gives Windows a picture of each see-through
+// window (UpdateLayeredWindow). Windows then lets clicks through where nothing
+// is drawn, and `setIgnoreMouseEvents(false)` would take the picture away.
+let pictures = false;
+function lookAtCard() {
+  const now = WINDOWS && !String(app.getGPUFeatureStatus().gpu_compositing).startsWith("enabled");
+  if (now === pictures) return;
+  pictures = now;
+  for (const v of views.values()) {
+    if (v.kind === "plain" || v.win.isDestroyed()) continue;
+    through(v, !takes(v, screen.getCursorScreenPoint(), pictures));
+    v.win.webContents.invalidate();
+  }
 }
 
 function through(v, on) {
   if (v.inside === !on) return;
   v.inside = !on;
   v.win.setIgnoreMouseEvents(on);
+  if (pictures) v.win.webContents.invalidate();
 }
 
 // Windows sends a click to a see-through window wherever it is. So a window
@@ -198,45 +215,25 @@ function follow() {
     if (v.kind === "plain" || v.win.isDestroyed() || !v.win.isVisible()) continue;
     near = true;
     if (v.held) continue; // the user moves it
-    through(v, !takes(v, p));
+    through(v, !takes(v, p, pictures));
   }
   setTimeout(follow, near ? 16 : 150);
 }
 
-// Quick at first when it comes (.22 1 .36 1), even when it goes (.4 0 .6 1): `ease` in shared.py.
-function ease(t, on) {
-  const [x1, y1, x2, y2] = on ? [0.22, 1, 0.36, 1] : [0.4, 0, 0.6, 1];
-  let low = 0, high = 1;
-  for (let i = 0; i < 12; i++) {
-    const m = (low + high) / 2;
-    if (3 * (1 - m) ** 2 * m * x1 + 3 * (1 - m) * m * m * x2 + m ** 3 < t) low = m; else high = m;
-  }
-  const m = t > 0 && t < 1 ? (low + high) / 2 : t;
-  return 3 * (1 - m) ** 2 * m * y1 + 3 * (1 - m) * m * m * y2 + m ** 3;
-}
-
+// It comes and goes in its page, never with the window's own `setOpacity`:
+// that calls SetLayeredWindowAttributes, after which Windows takes no picture
+// of a see-through window any more where Chromium draws without a graphics
+// card, and the window is there but cannot be seen.
 function show(v, on, long) {
   v.fading += 1;
   const mine = v.fading, { win } = v;
-  if (on && !win.isVisible()) {
-    win.setOpacity(long ? 0 : 1);
+  if (v.kind === "float") win.webContents.executeJavaScript(fade(on, long * 1000, on && !win.isVisible())).catch(() => {});
+  if (on) {
+    if (win.isVisible()) return;
     win.showInactive();
     if (v.kind === "float") win.moveTop();
-  }
-  if (!long) {
-    win.setOpacity(1);
-    if (!on) win.hide();
-    return;
-  }
-  const first = win.getOpacity(), since = Date.now();
-  const step = () => {
-    if (mine !== v.fading || win.isDestroyed()) return;
-    const part = Math.min(1, (Date.now() - since) / (long * 1000));
-    win.setOpacity(first + (on ? 1 - first : -first) * ease(part, on));
-    if (part < 1) { setTimeout(step, 16); return; }
-    if (!on) { win.hide(); win.setOpacity(1); }
-  };
-  step();
+  } else if (long) setTimeout(() => { if (mine === v.fading && !win.isDestroyed()) win.hide(); }, long * 1000);
+  else win.hide();
 }
 
 function popup(m) {
@@ -371,6 +368,8 @@ app.whenReady().then(() => {
   const changed = () => say("displays", { displays: displays() });
   for (const e of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(e, changed);
   nativeTheme.on("updated", () => say("theme", { dark: nativeTheme.shouldUseDarkColors, moves: animated() }));
+  app.on("gpu-info-update", lookAtCard);
+  lookAtCard();
   follow();
 });
 }
