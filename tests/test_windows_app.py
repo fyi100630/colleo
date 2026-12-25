@@ -465,7 +465,7 @@ def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round()
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-@pytest.mark.parametrize("name", ["main.js", "browser.js", "preload.js", "sound.js", "worklet.js"])
+@pytest.mark.parametrize("name", ["main.js", "through.js", "browser.js", "preload.js", "sound.js", "worklet.js"])
 def test_the_shells_scripts_parse(name):
     out = subprocess.run(["node", "--check", APP / "shell" / name], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
@@ -609,6 +609,29 @@ def node(script):
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
+
+
+@NODE
+def test_a_click_that_comes_from_nowhere_lands_on_the_window():
+    """A finger or a program puts the pointer there and clicks at once. The settings let it through to
+    the window behind them, so no button could be pressed and nothing be dragged that way."""
+    shell = json.dumps(str(APP / "shell/through.js"))
+    frame = {
+        "kind": "frame",
+        "bounds": {"x": 100, "y": 50, "width": 896, "height": 696},
+        "rects": [[48, 48, 800, 600, 16]],
+    }
+    bar = {"kind": "float", "bounds": {"x": 100, "y": 0, "width": 728, "height": 383}, "rects": [[44, 10, 640, 57, 28]]}
+    ask = [
+        (frame, 0, 0), (frame, 400, 300), (frame, 110, 60), ({**frame, "through": True}, 0, 0),
+        (bar, 0, 500), (bar, 300, 30), (bar, 300, 200),
+    ]  # fmt: skip
+    asked = json.dumps([[v, {"x": x, "y": y}] for v, x, y in ask])
+    said = node(
+        f"const {{takes}} = require({shell}); console.log(JSON.stringify({asked}.map(([v, p]) => takes(v, p))))"
+    )
+    #        away   card  shadow through  away   bar   below it
+    assert said == [True, True, False, False, False, True, False]
 
 
 @pytest.mark.skipif(

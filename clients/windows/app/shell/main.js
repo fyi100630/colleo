@@ -13,6 +13,7 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
+const { takes } = require("./through");
 const {
   app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen,
   session, systemPreferences,
@@ -197,9 +198,7 @@ function follow() {
     if (v.kind === "plain" || v.win.isDestroyed() || !v.win.isVisible()) continue;
     near = true;
     if (v.held) continue; // the user moves it
-    const x = p.x - v.bounds.x, y = p.y - v.bounds.y;
-    const on = !v.through && v.rects.some((r) => x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-    through(v, !on);
+    through(v, !takes(v, p));
   }
   setTimeout(follow, near ? 16 : 150);
 }
