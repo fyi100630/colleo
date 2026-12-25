@@ -634,6 +634,24 @@ def test_a_click_that_comes_from_nowhere_lands_on_the_window():
     assert said == [True, True, False, False, False, True, False]
 
 
+@NODE
+def test_a_recorded_shortcut_names_its_key_also_without_a_place_on_the_keyboard():
+    """Ctrl+Alt+Space from another program was kept as "ctrl+alt+ ", which is no shortcut."""
+    page = (SHARED / "ui/windows.js").read_text(encoding="utf-8")
+    part = page[page.index("const KEYS = {") : page.index("function shortcuts()")]
+    script = """
+const own = {}, set_ = {}, S = { values: {}, reserved: {} }, PAGE = "settings"; let heard;
+const T = (x) => x, h = () => null, again = () => {}, post = () => {}, set = (k, v) => { set_[k] = v; };
+const document = { addEventListener: (_n, f) => { heard = f; } };
+%s
+const press = (key, code) => { own.record = "open"; delete set_.open;
+  heard({ key, code, ctrlKey: true, altKey: true, preventDefault() {}, getModifierState: () => false }); return set_.open; };
+console.log(JSON.stringify([press(" ", "Space"), press(" ", ""), press("Enter", ""), press("ArrowUp", ""), press("k", ""), press("K", "KeyK"), press("F5", "")]));
+"""
+    names = ["space", "space", "return", "up", "k", "k", "f5"]
+    assert node(script % part) == [f"ctrl+alt+{n}" for n in names]
+
+
 @pytest.mark.skipif(
     not os.environ.get("ELECTRON") or sys.platform == "win32", reason="needs ELECTRON=/path/to/electron"
 )

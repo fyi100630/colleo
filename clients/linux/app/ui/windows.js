@@ -509,6 +509,9 @@ const KEYS = { escape: "Esc", return: "Return", delete: "Backspace", forwarddele
 const shown = (k) => k.split("+").map((p) => KEYS[p] || p[0].toUpperCase() + p.slice(1)).join(" + ");
 const NAMES = { Space: "space", Enter: "return", Backspace: "delete", Delete: "forwarddelete", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Tab: "tab", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown",
   Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`" };
+// A press that another program makes can come without the place of the key, only with what it types.
+const WITHOUT = { " ": "Space", Enter: "Enter", Backspace: "Backspace", Delete: "Delete", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight",
+  Tab: "Tab", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown" };
 const COMBOS = ["talk", "open", "call", "walkie", "stop"];
 
 // What is wrong with these keys, as {text, blocking}; null when nothing is (ShortcutRules).
@@ -532,7 +535,7 @@ document.addEventListener("keydown", (e) => {
   if (!own.record) { if (e.key === "Escape" && PAGE !== "setup") post("close"); return; }
   e.preventDefault();
   if (["Control", "Alt", "Shift", "Meta", "Super", "OS", "AltGraph", "Dead", "Process"].includes(e.key)) return;
-  const key = own.record, c = e.code, name = NAMES[c] || (/^Key[A-Z]$|^Digit\d$/.test(c) ? c.slice(-1).toLowerCase() : e.key.toLowerCase());
+  const key = own.record, c = e.code || WITHOUT[e.key], name = NAMES[c] || (/^Key[A-Z]$|^Digit\d$/.test(c) ? c.slice(-1).toLowerCase() : e.key.toLowerCase());
   const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", (e.metaKey || e.getModifierState("Super")) && "super"].filter(Boolean);
   own.record = null;
   if (name !== "escape" || mods.length) {
