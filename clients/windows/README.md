@@ -91,6 +91,12 @@ own Ardia as the team's browser, and no import of everything from another
 browser. Single sign-ins are copied from Brave, Vivaldi, Opera and Chromium;
 Chrome, Edge and Firefox keep other programs out.
 
+While Colleo is connected no capture shows its windows (`WDA_EXCLUDEFROMCAPTURE`),
+as on the Mac: screenshots, `PrintWindow` and some remote desktops see what is
+behind them, though they are on the screen. `Colleo.exe --show-in-captures`
+shows them there too, until Colleo ends. If they are still missing then, it is
+the drawing: try `Colleo.exe --show-in-captures --disable-gpu`.
+
 Windows before version 2004 cannot leave a window out of a capture, it only
 blackens it. There Colleo puts what lies behind its own windows into the picture
 from the other windows, one by one; the bare desktop behind them stays black.

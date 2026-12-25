@@ -58,7 +58,7 @@ function pythonCommand() {
   ];
 }
 
-const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", "--background", "--open"].includes(a));
+const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", "--background", "--open", "--show-in-captures"].includes(a));
 
 function start() {
   const [program, script, run] = pythonCommand();

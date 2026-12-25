@@ -178,7 +178,14 @@ class Ui(shared.Shared):
         self.begin()
         self.on_args(self.args, first=True)
 
+    captured = False  # started with --show-in-captures
+
     def on_args(self, args, first=False):
+        if "--show-in-captures" in args:
+            # Until Colleo ends: for a screenshot of a problem, and for a desktop that is itself
+            # a picture sent elsewhere (some remote desktops and virtual machines).
+            self.captured = True
+            self.push()
         if not self.started:
             return
         if "--stop" in args:
@@ -560,7 +567,7 @@ class Ui(shared.Shared):
     def push(self):
         super().push()
         # The screen is shared from the moment there is a session: a picture of it shows what is behind Colleo.
-        protect = self.started and self.app.status == "connected" and not self.settings["seeColleo"]
+        protect = self.started and self.app.status == "connected" and not (self.settings["seeColleo"] or self.captured)
         if protect != self.protected:
             self.protected = protect
             self.shell.do("protect", on=protect)

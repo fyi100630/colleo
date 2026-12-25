@@ -652,6 +652,14 @@ console.log(JSON.stringify([press(" ", "Space"), press(" ", ""), press("Enter", 
     assert node(script % part) == [f"ctrl+alt+{n}" for n in names]
 
 
+def test_a_picture_can_show_colleo_when_it_was_started_for_one(ui):
+    ui.app.status = "connected"
+    ui.push()
+    assert ui.protected
+    ui.on_args(["--background", "--show-in-captures"])
+    assert not ui.protected and not ui.settings["seeColleo"]
+
+
 @pytest.mark.skipif(
     not os.environ.get("ELECTRON") or sys.platform == "win32", reason="needs ELECTRON=/path/to/electron"
 )
