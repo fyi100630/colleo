@@ -595,6 +595,22 @@ def test_a_window_in_its_place_at_an_edge_has_no_shadow(ui):
     assert w.card[2:] == own[2:] and w.outer.width == own.width + 2 * app.toolkit.MARGIN
 
 
+def test_a_window_of_one_size_goes_to_no_place_at_an_edge(ui):
+    """As on the Mac, where only the team's windows can be resized, and as Windows does with such windows. The
+    settings follow the pointer to the edge and stay where they are let go."""
+    ui.open_window("settings")
+    w = ui.windows["settings"]
+    assert not w.smallest
+    own = w.card
+    ui.pointer_at[:] = [0, 500]
+    w.dropped()
+    assert w.card == own and not w.loose
+    ui.open_window("chat")
+    chat = ui.windows["chat"]
+    chat.dropped()
+    assert chat.card == app.toolkit.Rect(0, 0, 800, 952) and chat.loose
+
+
 def test_without_transparency_a_window_has_no_shadow_around_it(ui):
     ui.args = ["--no-transparency"]
     ui.open_window("chat")

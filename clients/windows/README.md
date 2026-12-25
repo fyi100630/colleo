@@ -114,7 +114,10 @@ Windows before version 2004 cannot leave a window out of a capture, it only
 blackens it. There Colleo puts what lies behind its own windows into the picture
 from the other windows, one by one; the bare desktop behind them stays black.
 
-A window that is let go at an edge of the screen fills it, a half or a quarter.
+A window whose size can be changed (the team's, its chat and meeting, as on the
+Mac) and that is let go at an edge of the screen fills it, a half or a quarter,
+if that is not smaller than it can be. The settings, the wizard and the history
+have one size, so they stay where they are let go.
 Colleo draws the frames of its windows itself, so Windows' own keys for that
 (Win and an arrow) do not move them.
 
