@@ -276,7 +276,9 @@ def cookies(file, key):
 
 @pytest.fixture
 def chrome(tmp_path, monkeypatch):
+    """As Chrome lies on a Mac, whatever this computer is (Windows' own: test_browser_windows.py)."""
     monkeypatch.setattr(signins, "LINUX", False)
+    monkeypatch.setattr(signins, "WINDOWS", False)
     folder = tmp_path / "Google" / "Chrome" / "Default"
     folder.mkdir(parents=True)
     cookies(folder / "Cookies", b"k" * 16)

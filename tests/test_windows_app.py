@@ -492,9 +492,14 @@ def test_the_package_turns_electrons_side_doors_off_and_pins_what_it_downloads(t
     shared = {p.name for p in (tmp_path / "app/app/shared").iterdir()}
     assert {"core.py", "shared.py", "ui", "lang"} <= shared and not {"desktop.py", "colleo_app.py"} & shared
     assert json.loads((tmp_path / "app/package.json").read_text())["version"] == "1.2.3"
-    out = subprocess.run(
-        [sys.executable, "-I", "-B", tmp_path / "app/app/colleo_app.py", "--check"], capture_output=True, text=True
+    # In the package this Python has the brain beside it. Here it can be anywhere, and -I leaves out
+    # where `pip install --user` puts it: the check is told.
+    program = tmp_path / "app/app/colleo_app.py"
+    start = (
+        f"import runpy, sys; sys.path.append({str(ROOT / 'src')!r}); sys.argv = [{str(program)!r}, '--check']; "
+        f"runpy.run_path({str(program)!r}, run_name='__main__')"
     )
+    out = subprocess.run([sys.executable, "-I", "-B", "-c", start], capture_output=True, text=True)
     assert out.returncode == 0 and "missing: none" in out.stdout, out.stderr
 
 

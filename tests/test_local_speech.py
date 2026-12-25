@@ -91,18 +91,23 @@ def test_install_reuses_a_verified_copy(files, tmp_path):
 
 
 def test_speech_model_command(files, monkeypatch, capsys):
+    def said():
+        """Without the line about Windows' own recognition, which needs none of this (test_windows_speech.py)."""
+        lines = capsys.readouterr().out.splitlines(keepends=True)
+        return "".join(x for x in lines if not x.startswith("windows "))
+
     monkeypatch.setattr(local_speech, "python_supported", lambda: True)
     monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
     assert main(["speech-model", "status"]) == 0
-    out = capsys.readouterr().out
+    out = said()
     assert f"{SPEC} missing\n" in out and "needs-runtime" not in out
     monkeypatch.setattr(local_speech, "installed", lambda spec: True)
     monkeypatch.setattr(local_speech, "runtime_available", lambda: False)
     assert main(["speech-model", "status"]) == 0
-    out = capsys.readouterr().out  # a model without the extra cannot run, so it is offered again
+    out = said()  # a model without the extra cannot run, so it is offered again
     assert out.startswith("needs-runtime\n") and f"{SPEC} missing\n" in out
     monkeypatch.setattr(local_speech, "python_supported", lambda: False)
-    assert main(["speech-model", "status"]) == 0 and capsys.readouterr().out == "unavailable\n"
+    assert main(["speech-model", "status"]) == 0 and said() == "unavailable\n"
     assert (
         main(["speech-model", "install", SPEC]) == 1
         and "error On-device speech needs Python 3.12" in capsys.readouterr().out

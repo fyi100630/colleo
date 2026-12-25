@@ -40,7 +40,8 @@ def test_only_who_can_read_the_file_is_answered(by_port, tmp_path):
 
         path = tmp_path / "t"
         server = await channel.serve(echo, path)
-        assert path.stat().st_mode & 0o77 == 0 and channel.answers(path)
+        # On Windows the bits say nothing: the file has the access list of the user's own folder.
+        assert channel.answers(path) and (sys.platform == "win32" or path.stat().st_mode & 0o77 == 0)
         reader, writer = await channel.connect(path)
         writer.write(b"hello\n")
         assert await reader.readline() == b"you said hello\n"
@@ -80,6 +81,17 @@ def test_the_settings_page_learns_that_there_is_one_browser(tmp_path, monkeypatc
     after = json.loads(capsys.readouterr().out)
     assert after["ready"] and after["use"] == "own" and after["core"] == "chromium" and not after["webkit"]
     assert cli.main(["browser", "use", "off"]) == 0 and cli.main(["browser", "remove"]) == 0
+
+
+def test_the_browsers_of_windows_are_found_where_they_lie(tmp_path, monkeypatch):
+    monkeypatch.setattr(signins, "LINUX", False)
+    monkeypatch.setattr(signins, "WINDOWS", True)
+    for name in ("LOCALAPPDATA", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    for name in ("Vivaldi/User Data/Default", "Google/Chrome/User Data/Default"):
+        (tmp_path / "LOCALAPPDATA" / name / "Network").mkdir(parents=True)
+        (tmp_path / "LOCALAPPDATA" / name / "Network/Cookies").touch()
+    assert signins.sources() == [{"id": "vivaldi/Default", "name": "Vivaldi"}]  # Chrome seals its own for itself
 
 
 def test_a_cookie_of_a_chromium_on_windows_opens_only_with_its_key():

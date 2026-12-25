@@ -98,6 +98,7 @@ def test_nothing_changes_when_the_sign_ins_cannot_be_read(tmp_path, monkeypatch)
         raise engine.EngineBusy("no")
 
     monkeypatch.setattr(bridge, "_dump", fails)
+    monkeypatch.setattr(browser.windows, "ONE", False)  # where there are two engines to change between
     monkeypatch.setattr(engine.Engine, "used", lambda self: True)
     with pytest.raises(engine.EngineBusy):
         asyncio.run(bridge.change(browser.WEBKIT, tmp_path))

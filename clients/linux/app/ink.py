@@ -26,7 +26,9 @@ def brain_module(name):
     here = Path(__file__).resolve().parent
     found = [here.parents[2] / "src/colleo", *sorted(here.parent.glob("python/lib/python3*/site-packages/colleo"))]
     found += [Path(p) / "colleo" for p in sys.path]  # Windows: this Python is the brain's
-    folder = next(p for p in found if (p / "commands.py").is_file())
+    folder = next((p for p in found if (p / "commands.py").is_file()), None)
+    if folder is None:
+        raise ImportError("Colleo's brain is not beside this app. Install Colleo again.")
     if "colleo" not in sys.modules:
         package = types.ModuleType("colleo")
         package.__path__ = [str(folder)]
