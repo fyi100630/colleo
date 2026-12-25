@@ -339,7 +339,12 @@ class Window(View):
         self.page_is_app = page == "app"
         self.fills, self.smallest = fills, smallest
         room = ui.display_of(*ui.pointer()).work
-        w, h = min(size[0], room.width - 16), min(size[1], room.height - 8)
+        # With its shadow it may not be larger than the screen: Windows would cut it, and the
+        # page would be smaller than what is known of it here.
+        around = 2 * MARGIN if self.framed else 0
+        least = smallest or (0, 0)
+        w = min(size[0], max(room.width - max(16, around), min(least[0], room.width - 16)))
+        h = min(size[1], max(room.height - max(8, around), min(least[1], room.height - 8)))
         self.card = Rect(room.x + (room.width - w) // 2, room.y + (room.height - h) // 2, w, h)
         if fills is not None:
             self.card = fills.bounds
@@ -351,13 +356,18 @@ class Window(View):
         if fills is None:
             self.present()
 
+    @property
+    def margin(self):
+        """For the shadow. None where it fills the screen or a part of it."""
+        return MARGIN if self.framed and not self.full and not self.loose else 0
+
     def around(self):
         x, y, w, h = self.card
-        m = MARGIN if self.framed and not self.full else 0
+        m = self.margin
         return Rect(x - m, y - m, w + 2 * m, h + 2 * m)
 
     def tell_rects(self):
-        m = MARGIN if self.framed and not self.full else 0
+        m = self.margin
         self.rects = [[m, m, self.card.width, self.card.height, 16 if m else 0]]
         self.shape()
 
@@ -371,8 +381,8 @@ class Window(View):
         """The page's title bar follows the window: in front or not, and with no round corners when it fills the screen."""
         if self.framed:
             self.page.call("front", self.active)
-            self.page.call("filled_", self.full)
-            self.page.call("sizes_", bool(self.smallest) and not self.full)
+            self.page.call("filled_", not self.margin)
+            self.page.call("sizes_", bool(self.smallest and self.margin))
 
     def frame(self, does):
         """What a button or a drag on the page's title bar or edge asks for."""
@@ -394,8 +404,9 @@ class Window(View):
                 part = (x - self.card.x) / self.card.width
                 self.loose = None
                 self.set_card(round(x - part * w), self.card.y, w, h)
+                self.tell_frame()
             self.follow(lambda dx, dy, c: (c.x + dx, c.y + dy, c.width, c.height), self.dropped)
-        elif does.startswith("size-") and self.smallest and not self.full and self.ui.button_down():
+        elif does.startswith("size-") and self.smallest and self.margin and self.ui.button_down():
             sides = does.removeprefix("size-")
             self.follow(lambda dx, dy, c: sized(c, sides, dx, dy, self.smallest))
 
@@ -404,6 +415,9 @@ class Window(View):
             self.full, back = False, self.before
             self.set_card(*back)
         else:
+            if self.loose:  # back from the whole screen it has its own size, not that of the edge
+                (w, h), self.loose = self.loose, None
+                self.card = Rect(self.card.x + MARGIN, self.card.y + MARGIN, w, h)
             self.before, self.full = self.card, True
             self.set_card(*self.ui.display_of(self.card.x + self.card.width / 2, self.card.y + 20).work)
         self.tell_frame()
@@ -418,6 +432,7 @@ class Window(View):
         elif place and place.width >= self.smallest[0] and place.height >= self.smallest[1]:
             self.loose = (self.card.width, self.card.height)
             self.set_card(*place)
+            self.tell_frame()
 
     def follow(self, way, then=lambda: None):
         """The window goes with the pointer until the button is up."""
@@ -441,7 +456,7 @@ class Window(View):
     def fit(self, h):
         """As tall as what it says."""
         room = self.ui.display_of(self.card.x, self.card.y).work
-        self.set_card(*self.card[:3], min(int(h), room.height - 8))
+        self.set_card(*self.card[:3], min(int(h), room.height - max(8, 2 * self.margin)))
 
     def present(self):
         self.ui.shell.do("front", id=self.id)

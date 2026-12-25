@@ -548,6 +548,36 @@ def test_a_window_let_go_at_an_edge_takes_its_place(ui, monkeypatch):
     assert w.full
 
 
+def test_no_window_is_larger_than_the_screen_with_its_shadow(ui):
+    """At 1024 x 768 Windows cut the wizard to 728 of its 816 pixels, and Colleo went on as if it had them all."""
+    t = app.toolkit
+    ui.on_displays([display(0, 0, 1024, 768, primary=True)])
+    for name in ("setup", "settings", "dashboard"):
+        if name in ui.windows:
+            ui.windows[name].closed()
+        ui.open_window(name)
+        w = ui.windows[name]
+        room = ui.all_displays[0].work
+        # Only one that cannot work any smaller may reach over the edge, and then with its shadow alone.
+        for n, least in ((2, w.smallest and w.smallest[0]), (3, w.smallest and w.smallest[1])):
+            assert w.outer[n] <= room[n] or w.card[n] <= min(least or 0, room[n])
+        assert w.rects[0][2:4] == list(w.card[2:]) and w.outer[3] == w.card.height + 2 * t.MARGIN
+
+
+def test_a_window_in_its_place_at_an_edge_has_no_shadow(ui):
+    """Half a screen and a shadow on both sides is more than a screen: Windows would cut it."""
+    ui.open_window("settings")
+    w = ui.windows["settings"]
+    w.smallest = (600, 400)
+    own = w.card
+    ui.pointer_at[:] = [0, 500]
+    w.dropped()
+    assert w.outer == w.card and w.rects[0][:2] == [0, 0]
+    w.zoom()
+    w.zoom()  # from the whole screen back to its own size
+    assert w.card[2:] == own[2:] and w.outer.width == own.width + 2 * app.toolkit.MARGIN
+
+
 def test_a_saved_key_opens_only_with_the_file_no_colleague_can_read(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     w = app.win32
