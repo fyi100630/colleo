@@ -37,6 +37,25 @@ fn enabled() -> bool {
     true
 }
 
+/// Runs the test in a process of its own, one after the other, as the client
+/// runs: `win::init` and `win::backends` are for one use per process
+/// (src/lib.rs), and the four tests in one ended in an access violation. True
+/// where it ran there; false in that process, which does the work.
+fn elsewhere(name: &str) -> bool {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if std::env::var_os("COLLEO_E2E_ALONE").is_some() {
+        return false;
+    }
+    let _turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .env("COLLEO_E2E_ALONE", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name}: {status}");
+    true
+}
+
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
@@ -183,7 +202,7 @@ fn values(nodes: &[AxNode], out: &mut Vec<String>) {
 
 #[test]
 fn private_background_session_types_and_presses_through_ui_automation() {
-    if !enabled() {
+    if !enabled() || elsewhere("private_background_session_types_and_presses_through_ui_automation") {
         return;
     }
     let script = repo().join(".scratch").join("windows-e2e-script.txt");
@@ -309,7 +328,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
 #[test]
 fn full_screen_capture_sends_the_primary_display() {
-    if !enabled() {
+    if !enabled() || elsewhere("full_screen_capture_sends_the_primary_display") {
         return;
     }
     // Each step is logged first, so a crash in native code names its call.
@@ -328,7 +347,7 @@ fn full_screen_capture_sends_the_primary_display() {
 
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
-    if !enabled() {
+    if !enabled() || elsewhere("the_hooks_see_the_users_escape_twice_and_ignore_the_agents") {
         return;
     }
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -373,7 +392,7 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
 /// this drives the real input backend directly on the runner's desktop.
 #[test]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {
-    if !enabled() {
+    if !enabled() || elsewhere("drive_holds_are_tracked_released_and_kept_on_the_target") {
         return;
     }
     use colleo_client_core::plan::PlannedEvent;
