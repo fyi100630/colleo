@@ -25,12 +25,12 @@ body:not(.filled):has(> .framed)::before {
 body.behind:not(.filled):has(> .framed)::before { box-shadow: 0 0 0 1px rgba(0, 0, 0, .12), 0 7px 20px rgba(0, 0, 0, .22); }
 
 /* The edges that change the size of the team's windows. */
-.edge { position: fixed; z-index: 70; }
-.edge.n, .edge.s { left: 60px; right: 60px; height: 6px; cursor: ns-resize; } .edge.n { top: 46px; } .edge.s { bottom: 46px; }
-.edge.w, .edge.e { top: 60px; bottom: 60px; width: 6px; cursor: ew-resize; } .edge.w { left: 46px; } .edge.e { right: 46px; }
+.edge { position: fixed; z-index: 70; --at: 46px; } .filled .edge { --at: 0px; }
+.edge.n, .edge.s { left: calc(var(--at) + 14px); right: calc(var(--at) + 14px); height: 6px; cursor: ns-resize; } .edge.n { top: var(--at); } .edge.s { bottom: var(--at); }
+.edge.w, .edge.e { top: calc(var(--at) + 14px); bottom: calc(var(--at) + 14px); width: 6px; cursor: ew-resize; } .edge.w { left: var(--at); } .edge.e { right: var(--at); }
 .edge.nw, .edge.ne, .edge.sw, .edge.se { width: 14px; height: 14px; }
-.edge.nw { left: 46px; top: 46px; cursor: nwse-resize; } .edge.ne { right: 46px; top: 46px; cursor: nesw-resize; }
-.edge.sw { left: 46px; bottom: 46px; cursor: nesw-resize; } .edge.se { right: 46px; bottom: 46px; cursor: nwse-resize; }
+.edge.nw { left: var(--at); top: var(--at); cursor: nwse-resize; } .edge.ne { right: var(--at); top: var(--at); cursor: nesw-resize; }
+.edge.sw { left: var(--at); bottom: var(--at); cursor: nesw-resize; } .edge.se { right: var(--at); bottom: var(--at); cursor: nwse-resize; }
 
 /* Windows' own scroll bars are wide and always there. */
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 26%, transparent) transparent; }

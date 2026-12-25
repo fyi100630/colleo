@@ -180,6 +180,11 @@ class Ui(shared.Shared):
 
     captured = False  # started with --show-in-captures
 
+    @property
+    def solid(self):
+        """Started with --no-transparency: no window has a shadow or round corners of its own."""
+        return "--no-transparency" in self.args
+
     def on_args(self, args, first=False):
         if "--show-in-captures" in args:
             # Until Colleo ends: for a screenshot of a problem, and for a desktop that is itself

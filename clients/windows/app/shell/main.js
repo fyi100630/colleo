@@ -6,6 +6,7 @@
 
 // Colleo Browser is the same program with a folder and windows of its own.
 if (process.argv.includes("--light-browser")) require("./browser").main();
+else if (process.argv.some((a) => a.split("=")[0] === "--draw-test")) require("./drawtest").main(require("./python"));
 else colleo();
 
 function colleo() {
@@ -14,6 +15,8 @@ const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
 const { fade } = require("./fade");
+const pythonFor = require("./python");
+const { quiet, noWordLists } = require("./quiet");
 const { takes } = require("./through");
 const {
   app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen,
@@ -22,6 +25,8 @@ const {
 
 const APP_ID = "ai.colleo.app";
 const WINDOWS = process.platform === "win32";
+// For a computer that cannot show see-through windows: only what is drawn over the whole screen stays one.
+const SOLID = process.argv.includes("--no-transparency");
 const views = new Map(); // id -> { win, floating, through, rects, fading, inside, ready }
 const asked = new Map(); // number -> what answers a page's request for a file
 let python = null;
@@ -38,8 +43,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 // Chromium would slow the pages down that lie under others; Colleo's are mostly see-through.
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
-// Nothing of Chromium's own goes to the network: no components, no field trials, no word lists.
-for (const off of ["disable-component-update", "disable-background-networking", "disable-domain-reliability", "no-pings"]) app.commandLine.appendSwitch(off);
+quiet();
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 const say = (e, more) => {
@@ -48,21 +52,10 @@ const say = (e, more) => {
 
 // ---- the app itself
 
-function pythonCommand() {
-  if (!app.isPackaged && process.env.COLLEO_APP_PYTHON) { // a checkout
-    return [process.env.COLLEO_APP_PYTHON, path.join(__dirname, "..", "colleo_app.py"), process.env.COLLEO_APPRUN || ""];
-  }
-  const root = path.join(path.dirname(process.execPath), "..");
-  return [
-    path.join(root, "brain", "python", "python.exe"), path.join(__dirname, "app", "colleo_app.py"),
-    path.join(root, "bin", "colleo-windows.exe"),
-  ];
-}
-
-const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", "--background", "--open", "--show-in-captures"].includes(a));
+const options = (argv) => argv.filter((a) => ["--stop", "--settings", "--quit", "--background", "--open", "--show-in-captures", "--no-transparency"].includes(a));
 
 function start() {
-  const [program, script, run] = pythonCommand();
+  const [program, script, run] = pythonFor("colleo_app.py");
   python = spawn(program, ["-I", "-B", "-X", "utf8", script, ...options(process.argv)], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true, // it has a console nobody sees, and so has all it starts
@@ -154,18 +147,20 @@ const PREFERENCES = {
 
 function make(m) {
   const { x, y, w, h } = m;
-  const seeThrough = m.kind !== "plain";
+  const bare = m.kind !== "plain"; // its page draws the frame
+  const seeThrough = bare && !(SOLID && !m.through);
   const win = new BrowserWindow({
-    x, y, width: w, height: h, show: false, title: m.title, frame: !seeThrough, transparent: seeThrough, hasShadow: !seeThrough,
-    backgroundColor: seeThrough ? "#00000000" : undefined, resizable: !seeThrough, maximizable: !seeThrough,
+    x, y, width: w, height: h, show: false, title: m.title, frame: !bare, transparent: seeThrough, hasShadow: !bare,
+    backgroundColor: seeThrough ? "#00000000" : bare ? (nativeTheme.shouldUseDarkColors ? "#1e1e1e" : "#ffffff") : undefined,
+    resizable: !bare, maximizable: !bare,
     minimizable: m.kind !== "float", fullscreenable: false, skipTaskbar: m.kind === "float" || m.kind === "fill",
     focusable: m.kind !== "float" || !WINDOWS, alwaysOnTop: m.kind === "float", icon: path.join(__dirname, "icon.png"),
     // No round corners and no line around it from Windows 11: the page draws both.
-    roundedCorners: !seeThrough, thickFrame: !seeThrough, webPreferences: PREFERENCES,
+    roundedCorners: !bare, thickFrame: !bare, webPreferences: PREFERENCES,
   });
   if (m.kind === "float") win.setAlwaysOnTop(true, "screen-saver");
   win.setMenu(null);
-  const v = { win, kind: m.kind, through: !!m.through, rects: [], inside: null, fading: 0, bounds: { x, y, width: w, height: h } };
+  const v = { win, kind: m.kind, through: !!m.through, rects: [], cut: SOLID && m.kind === "float" && !m.through, inside: null, fading: 0, bounds: { x, y, width: w, height: h } };
   views.set(m.id, v);
   guard(win.webContents, m.url);
   win.on("focus", () => say("focus", { id: m.id, on: true }));
@@ -179,6 +174,7 @@ function make(m) {
   if (process.env.COLLEO_UI_DEBUG) {
     win.webContents.on("console-message", (e) => process.stderr.write(`page ${m.url}: ${e.message} (${e.sourceId}:${e.lineNumber})\n`));
   }
+  if (v.cut) cut(v);
   if (v.kind !== "plain") through(v, !pictures || v.through);
   win.loadURL(m.url);
 }
@@ -203,6 +199,14 @@ function through(v, on) {
   v.inside = !on;
   v.win.setIgnoreMouseEvents(on);
   if (pictures) v.win.webContents.invalidate();
+}
+
+// Without transparency a floating window is only as large as what is in it.
+// No parts at all would mean the whole window.
+function cut(v) {
+  v.win.setShape(v.rects.length ? v.rects.map(([x, y, width, height]) => ({
+    x: Math.floor(x), y: Math.floor(y), width: Math.ceil(width), height: Math.ceil(height),
+  })) : [{ x: 0, y: 0, width: 1, height: 1 }]);
 }
 
 // Windows sends a click to a see-through window wherever it is. So a window
@@ -284,7 +288,7 @@ const DOES = {
     v.bounds = { x: Math.round(m.x), y: Math.round(m.y), width: Math.round(m.w), height: Math.round(m.h) };
     v.win.setBounds(v.bounds);
   },
-  rects(m) { const v = views.get(m.id); if (v) v.rects = m.rects; },
+  rects(m) { const v = views.get(m.id); if (v) { v.rects = m.rects; if (v.cut) cut(v); } },
   held(m) { const v = views.get(m.id); if (v) v.held = m.on; },
   show(m) { const v = views.get(m.id); if (v) show(v, m.on, m.long || 0); },
   front(m) {
@@ -350,10 +354,7 @@ app.on("before-quit", (e) => { if (!leaving) { e.preventDefault(); say("quit"); 
 
 app.whenReady().then(() => {
   const own = session.fromPartition("colleo");
-  for (const s of [own, session.defaultSession]) {
-    s.setSpellCheckerEnabled(false);
-    s.setSpellCheckerDictionaryDownloadURL("http://127.0.0.1:9/"); // it asks Google for word lists even so
-  }
+  for (const s of [own, session.defaultSession]) noWordLists(s);
   own.protocol.handle("colleo", serve);
   own.webRequest.onBeforeRequest((d, go) => go({ cancel: !/^(colleo|data|blob|devtools):/.test(d.url) }));
   // The microphone, for the page above that nobody else can load. Nothing else.

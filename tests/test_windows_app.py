@@ -5,6 +5,7 @@ stands in for Electron; nothing is captured, clicked or sent."""
 import contextlib
 import hashlib
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -445,6 +446,8 @@ def test_the_installer_script_checks_the_file_while_nobody_can_change_it():
 
 def test_the_shell_keeps_the_pages_away_from_the_system():
     main = (APP / "shell/main.js").read_text(encoding="utf-8")
+    assert "\nquiet();\n" in main
+    main += (APP / "shell/quiet.js").read_text(encoding="utf-8")
     for needle in ("sandbox: true", "contextIsolation: true", "nodeIntegration: false", 'action: "deny"',
                    "disable-component-update", "setSpellCheckerEnabled(false)", "onBeforeRequest"):  # fmt: skip
         assert needle in main, needle
@@ -466,7 +469,19 @@ def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round()
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 @pytest.mark.parametrize(
-    "name", ["main.js", "fade.js", "through.js", "browser.js", "preload.js", "sound.js", "worklet.js"]
+    "name",
+    [
+        "main.js",
+        "drawtest.js",
+        "fade.js",
+        "python.js",
+        "quiet.js",
+        "through.js",
+        "browser.js",
+        "preload.js",
+        "sound.js",
+        "worklet.js",
+    ],
 )
 def test_the_shells_scripts_parse(name):
     out = subprocess.run(["node", "--check", APP / "shell" / name], capture_output=True, text=True)
@@ -580,6 +595,27 @@ def test_a_window_in_its_place_at_an_edge_has_no_shadow(ui):
     assert w.card[2:] == own[2:] and w.outer.width == own.width + 2 * app.toolkit.MARGIN
 
 
+def test_without_transparency_a_window_has_no_shadow_around_it(ui):
+    ui.args = ["--no-transparency"]
+    ui.open_window("chat")
+    w = ui.windows["chat"]
+    assert w.outer == w.card and w.rects[0][:2] == [0, 0] and w.sizes
+    w.page.loaded()
+    w.tell_frame()
+    said = [(m["fn"], m["args"]) for m in ui.shell.of("call") if m["id"] == w.id]
+    assert ("filled_", (True,)) in said and ("sizes_", (True,)) in said
+
+
+def test_a_picture_for_a_report_shows_every_window(ui):
+    """--show-in-captures: none is kept out of captures, whatever happens."""
+    ui.on_args(["--show-in-captures"], first=True)
+    ui.app.status = "connected"
+    for name in ("settings", "chat"):
+        ui.open_window(name)
+        ui.push()
+    assert not any(m["on"] for m in ui.shell.of("protect")) and not ui.protected
+
+
 def test_a_saved_key_opens_only_with_the_file_no_colleague_can_read(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     w = app.win32
@@ -652,11 +688,29 @@ def test_no_window_is_made_see_through_as_a_whole():
     """After SetLayeredWindowAttributes, which is what Electron's `setOpacity` and `opacity` are, Windows takes no
     picture of a see-through window from UpdateLayeredWindow, and without a graphics card Chromium has no other
     way: every window of Colleo was there, took clicks, and could not be seen."""
-    for file in (APP / "shell").glob("*.js"):
+    for file in set((APP / "shell").glob("*.js")) - {APP / "shell/drawtest.js"}:  # which shows just that
         code = re.sub(r"^\s*//.*$", "", file.read_text(encoding="utf-8"), flags=re.M)
         assert not re.search(r"\.setOpacity\(|getOpacity", code), file.name
     main = (APP / "shell/main.js").read_text(encoding="utf-8")
     assert "opacity:" not in main.split("new BrowserWindow({")[1].split("webPreferences")[0]
+
+
+def test_what_windows_says_of_a_window_is_read_right():
+    spec = importlib.util.spec_from_file_location("drawtest", APP / "drawtest.py")
+    d = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(d)
+    assert d.styles(0x80028) == ["TOPMOST", "TRANSPARENT", "LAYERED"]
+    assert d.colour(0x0000FF00) == [0, 255, 0] and d.colour(0x000000FF) == [255, 0, 0] and d.colour(0xFFFFFFFF) is None
+
+
+@NODE
+def test_the_draw_test_tells_seen_from_stuck_and_missing():
+    file = json.dumps(str(APP / "shell/drawtest.js"))
+    said = node(f"""
+      const m = require("node:module"), load = m._load; m._load = (n, ...a) => (n === "electron" ? {{}} : load(n, ...a));
+      const {{ verdict }} = require({file}), a = {{ middle: [255, 0, 255] }}, b = {{ middle: [0, 255, 0] }}, c = {{ middle: [9, 90, 200] }};
+      console.log(JSON.stringify([verdict(a, b), verdict(a, a), verdict(a, c), verdict(c, c), verdict({{}}, {{}})]));""")
+    assert said == ["SEEN", "STUCK on its first picture", "STUCK on its first picture", "NOT SEEN", "not known here"]
 
 
 @NODE
@@ -725,6 +779,18 @@ def test_a_picture_can_show_colleo_when_it_was_started_for_one(ui):
     assert ui.protected
     ui.on_args(["--background", "--show-in-captures"])
     assert not ui.protected and not ui.settings["seeColleo"]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ELECTRON") or sys.platform == "win32", reason="needs ELECTRON=/path/to/electron"
+)
+def test_the_draw_test_goes_through_every_kind_of_window(tmp_path):
+    out = tmp_path / "report.txt"
+    run_ = [str(ROOT / "scripts/windows-app.sh"), "--no-sandbox", "--disable-gpu", f"--draw-test={out}"]
+    subprocess.run(run_, env=os.environ | {"HOME": str(tmp_path)}, capture_output=True, timeout=50, check=True)
+    said = out.read_text()
+    assert said.endswith("done\n") and "gpu_compositing: " in said and "FAILED" not in said
+    assert len(re.findall(r"^not known here", said, re.M)) == 9  # it is Windows that knows
 
 
 @pytest.mark.skipif(

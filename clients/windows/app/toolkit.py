@@ -335,13 +335,13 @@ class Window(View):
     loose = None  # its own size, while it is in a place at an edge
 
     def __init__(self, ui, part, title, size, page="windows", smallest=None, fills=None):
-        self.framed = page != "app" and fills is None
+        self.ui, self.framed = ui, page != "app" and fills is None
         self.page_is_app = page == "app"
         self.fills, self.smallest = fills, smallest
         room = ui.display_of(*ui.pointer()).work
         # With its shadow it may not be larger than the screen: Windows would cut it, and the
         # page would be smaller than what is known of it here.
-        around = 2 * MARGIN if self.framed else 0
+        around = 2 * MARGIN if self.framed and not ui.solid else 0
         least = smallest or (0, 0)
         w = min(size[0], max(room.width - max(16, around), min(least[0], room.width - 16)))
         h = min(size[1], max(room.height - max(8, around), min(least[1], room.height - 8)))
@@ -359,7 +359,12 @@ class Window(View):
     @property
     def margin(self):
         """For the shadow. None where it fills the screen or a part of it."""
-        return MARGIN if self.framed and not self.full and not self.loose else 0
+        return MARGIN if self.framed and not (self.full or self.loose or self.ui.solid) else 0
+
+    @property
+    def sizes(self):
+        """Whether its edges change its size now."""
+        return bool(self.smallest and not (self.full or self.loose))
 
     def around(self):
         x, y, w, h = self.card
@@ -382,7 +387,7 @@ class Window(View):
         if self.framed:
             self.page.call("front", self.active)
             self.page.call("filled_", not self.margin)
-            self.page.call("sizes_", bool(self.smallest and self.margin))
+            self.page.call("sizes_", self.sizes)
 
     def frame(self, does):
         """What a button or a drag on the page's title bar or edge asks for."""
@@ -406,7 +411,7 @@ class Window(View):
                 self.set_card(round(x - part * w), self.card.y, w, h)
                 self.tell_frame()
             self.follow(lambda dx, dy, c: (c.x + dx, c.y + dy, c.width, c.height), self.dropped)
-        elif does.startswith("size-") and self.smallest and self.margin and self.ui.button_down():
+        elif does.startswith("size-") and self.sizes and self.ui.button_down():
             sides = does.removeprefix("size-")
             self.follow(lambda dx, dy, c: sized(c, sides, dx, dy, self.smallest))
 
