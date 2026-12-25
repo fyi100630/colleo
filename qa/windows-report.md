@@ -1,18 +1,16 @@
 # Colleo Windows 驗收報告
 
-- 驗收時間：2026-12-25 至 2026-12-26（台北時間）
+- 驗收時間：2026-12-26（台北時間）
 - 分支：`windows-app`
-- Commit：`bc6ab1ace0afc0d82453bead93239e92509cc69b`（`Merge main into windows-app`）
+- Commit：`cafcb5a2e356ebf5ff60225690e218d5e9e96c1a`（`Windows: no window is larger than the screen with its shadow`）
 - 套件：`Colleo-0.9.1-x64.msi`
-- MSI SHA-256：`CADA1212FEAC57608DD59A62CA64D92F0836E5243A6C05892FBE26C9EA0CA08C`
-- 機器：Windows Server 2022，單一顯示器 `VDD by MTT`，1024×768，縮放 100%
+- MSI SHA-256：`D632D8A0E686AD5DC1FA718391D1DE5D475590E9F5A92E73C6CF61A712E71992`
+- 機器：Windows Server 2022，單一顯示器 `Virtual Display Driver` / `VDD by MTT`，1024×768，縮放 100%
 - 範圍：只驗收，未改產品程式碼
 
-本報告只記錄 `bc6ab1a` 這一版的結果。
+本報告只記錄 `cafcb5a` 這一版的結果。上一份報告驗的是 `bc6ab1a`。
 
 ## 環境
-
-建置與安裝前已備妥：
 
 | 項目 | 版本 |
 |---|---|
@@ -24,9 +22,9 @@
 | .NET SDK | 8.0.428 |
 | MSVC | VS Build Tools 2022，14.44.35207 |
 
-這台 VM 開機時沒有巢狀虛擬化，事後也無法補開。WSL 2 因此無法完成。
+這台 VM 沒有巢狀虛擬化。`wsl --status` 結束碼 50，WSL 2 無法完成。
 
-## 建置
+## 建置與安裝
 
 指令：
 
@@ -34,190 +32,27 @@
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
 
-結果：**通過**。產出 `clients/windows/packaging/out/Colleo-0.9.1-x64.msi`。未出現 `LNK1104`。
+結果：**通過**。`python scripts/ci/check_msi.py tables` 輸出 `the package is complete`。
 
-`python scripts/ci/check_msi.py tables`：**通過**，輸出 `the package is complete`。
+安裝前這台沒有舊版 `C:\Program Files\Colleo`。以系統管理員靜默安裝 `msiexec /i ... /qn`，結束碼 0。之後有 `C:\Program Files\Colleo\app\Colleo.exe`、開始功能表 `Colleo.lnk`（目標為 `Colleo.exe`），Apps 項目版本 0.9.1。使用者資料目錄事先不存在，第一次啟動 `onboarded` 為 false。
 
 ## 自動測試
 
 ### `python -m pip install -e ".[dev]"`
 
-**通過**。套件裝到使用者 site-packages，因為 `C:\Program Files\Python313` 不可寫。
+**通過**。套件裝到使用者 site-packages。
 
 ### `python -m pytest -p no:cacheprovider`
 
-**失敗**：9 failed，5594 passed，456 skipped，807.11s。同一批 9 項重跑仍失敗。
+**通過**：5613 passed，457 skipped，770.84s。
 
-| 測試 | 實際結果 |
-|---|---|
-| `tests/test_browser_plugin.py::test_the_list_shows_names_only_and_needs_no_key` | `signins.sources() == []` |
-| `tests/test_browser_plugin.py::test_only_the_picked_websites_are_read` | `SignInError: That browser was not found on this Mac.` |
-| `tests/test_browser_plugin.py::test_a_wrong_key_copies_nothing` | 同上 |
-| `tests/test_browser_webkit.py::test_nothing_changes_when_the_sign_ins_cannot_be_read` | 未拋出 `EngineBusy` |
-| `tests/test_browser_windows.py::test_only_who_can_read_the_file_is_answered` | `path.stat().st_mode & 0o77 == 0` 在 Windows 失敗（`33206 & 63`） |
-| `tests/test_chatgpt_provider.py::test_doctor_without_posix_ownership_checks` | 得到 `Codex CLI not found...`，沒有 `lookup skipped` / `ownership` |
-| `tests/test_local_speech.py::test_speech_model_command` | 輸出以 `windows ready` 開頭，不是 `needs-runtime` |
-| `tests/test_team_lock_windows.py::test_nobody_starts_when_the_lock_does_not_hold` | 測試設了 `HOME`，Windows 仍讀到 `C:\Users\Docker\.colleo` |
-| `tests/test_windows_app.py::test_the_package_turns_electrons_side_doors_off_and_pins_what_it_downloads` | 暫存套件的 `colleo_app.py --check` 在 `ink.brain_module("commands")` 發生 `StopIteration` |
+上一版的 9 項失敗這次都沒有再出現。完整套件第一次跑時，環境裡留著 `COLLEO_APPRUN`，因此 `test_the_lock_holds_here` 有執行並失敗；同一輪還有 `test_another_key_just_after_the_prompt_still_interrupts_the_line[0.01]` 失敗，單獨重跑兩次都通過。其後依指定指令、不設 `COLLEO_APPRUN` 重跑完整套件，結果如上。沒有安裝用戶端時，`lock_windows.client()` 為 `None`，鎖測試會略過。
 
 ### `cargo test --locked --manifest-path clients/Cargo.toml`
 
-**通過**：各 suite 皆 ok，合計 428 passed，1 ignored。當時未設 `COLLEO_WINDOWS_E2E=1`，`e2e_windows` 的 4 項以 0.00s 略過。
+**通過**：431 passed，0 failed，1 ignored。當時未設 `COLLEO_WINDOWS_E2E=1`。
 
-之後補跑桌面 e2e，見手動項目。
-
-## 手動驗收
-
-每一項只標 **通過**、**失敗** 或 **未驗證**。通過都附證據。沒跑到的標未驗證。
-
-畫面截圖用桌面擷取。Colleo 自己的視窗在這台機器上畫不出像素，所以多數「桌面截圖」只看得到底下的主控台。UI Automation 仍讀得到控制項名稱，設定頁與精靈是靠這條路操作的。
-
-### 1. 安裝、啟動、解除安裝、再安裝
-
-**失敗**
-
-重現步驟：
-
-1. 以系統管理員執行 `Colleo-0.9.1-x64.msi`，接受授權並安裝。
-2. 從 `C:\Program Files\Colleo\app\Colleo.exe` 啟動。
-3. 解除安裝，確認資料夾、開始功能表、解除安裝項目與 PATH 都消失。
-4. 再裝一次並啟動。
-
-預期：安裝精靈可見，啟動後看得到設定精靈或 Colleo 列，解除安裝清乾淨，再安裝後仍可正常使用。
-
-實際：
-
-- 第一次安裝成功。授權頁可見，見 `qa/screenshots/01-installer-license.png`。安裝後出現開始功能表 `Colleo.lnk`、`C:\Program Files\Colleo\`，PATH 含 `C:\Program Files\Colleo\bin`。
-- 啟動後處理程序都在，工作列有 Colleo 圖示，但桌面上看不到 Colleo 畫面。第一次啟動與乾淨重開都一樣。見 `qa/screenshots/03-first-launch-desktop.png`、`qa/screenshots/14-launch-after-reinstall.png`。
-- 解除安裝成功。確認對話框可見，見 `qa/screenshots/10-uninstall-confirm.png`。之後 `C:\Program Files\Colleo`、開始功能表捷徑、解除安裝項目、PATH 都消失。見 `qa/screenshots/11-after-uninstall.png`。
-- 再安裝成功。結束頁的 UI Automation 紀錄為 `finish page visible`。結束頁截圖被提升權限的 PowerShell 視窗擋住，見 `qa/screenshots/13-reinstall-finish-blocked.png`。再啟動後 UI Automation 讀到 `Colleo is Ready`，桌面仍看不到畫面。
-- 執行 `Colleo.exe --quit` 兩次都跳出主行程例外，處理程序沒有結束。見缺陷 3。
-
-### 2. 隔離鎖必須印出 `lock OK`
-
-**失敗**（最高嚴重度）
-
-指令：
-
-```powershell
-& "C:\Program Files\Colleo\brain\python\python.exe" -I -c "from colleo.team import lock_windows as l; print(l.missing() or 'lock OK')"
-```
-
-預期：`lock OK`。
-
-實際：連續多次（含再安裝之後）都得到：
-
-```text
-the lock around colleagues does not hold on this computer: its own folder does not work; its own folder does not work
-```
-
-依驗收規則，鎖失敗後不再測同事功能。
-
-### 3. 每一個設定頁與每一個按鈕
-
-**失敗**
-
-預期：每個設定頁與按鈕都看得到、點得到。
-
-實際：桌面與 PrintWindow 都是空白或全黑，見 `qa/screenshots/04-settings-printwindow-black.png`、`qa/screenshots/06-settings-general-desktop.png`。UI Automation 讀得到並能切換這些頁：
-
-- General、Models、Voice、Safety & Privacy、Colleagues、Browser、Phone & iPad
-- More 展開後：Sandboxes、Memory、Screens、Shortcuts
-
-已用 UI Automation 操作的控制項包括：各頁切換、More、Setup wizard…、Speak replies out loud、More options、Action mode、Open Settings、Remember me、Shortcuts 的 Change / Remove / Cancel、Models 的模型選單與 How carefully、Browser 的 Install、精靈的 Continue / Skip / I understand / Done。
-
-人眼看不到這些頁，滑鼠點在 Colleo 視窗範圍會穿到後面的主控台。見缺陷 2。
-
-### 4. Codex、Claude Code、Antigravity 偵測與未登入提示
-
-**失敗**
-
-預期：畫面提示這三個工具的安裝或登入狀態。這台機器的 PATH 沒有 `codex`、`claude`、`agy`。
-
-實際：UI Automation 讀到正確文案，但畫面上看不到。
-
-- 設定精靈第 1 步：`Codex` / `Works with your ChatGPT account. Not on this computer yet.` / `Set up Codex` / `No ChatGPT plan is signed in on this computer yet.`
-- 設定精靈第 5 步與 Settings > Colleagues：`Claude Code`、`Codex`、`AGY` 都是 `Not on this computer yet.`，並有 `Set up Claude Code`、`Set up Codex`、`Set up AGY`。
-- Settings > Models：`Sign in to AGY or Claude Code, or save an API key, to let another one take over.`
-- 模型選單裡 `ChatGPT plan` 為 `Not set up`。
-
-沒有要求使用者提供密碼。因為畫面不可見，這項標失敗。
-
-### 5. 同事、任務委派、Colleo Browser、沙盒、內建語音辨識
-
-| 項目 | 結果 | 說明 |
-|---|---|---|
-| 同事 | 未驗證 | 隔離鎖失敗，依規則停止 |
-| 任務委派 | 未驗證 | 隔離鎖失敗，依規則停止 |
-| Colleo Browser | 失敗 | UI Automation 按下 Install 後出現 `Installed. Your team uses it for websites.` 與 `Ready`。畫面上看不到瀏覽器視窗，無法用眼睛確認實際操作 |
-| 沙盒 | 未驗證 | Settings > Sandboxes 寫著需要 WSL 2。`wsl --status` 回報尚未啟用選用元件。這台 VM 沒有巢狀虛擬化，也還沒重開機完成 WSL |
-| 內建語音辨識 | 通過 | `windows_speech.languages()` 為 `['en-US']`。用 Windows TTS 產生 “hello colleo this is a speech test”，`hear()` 兩次都得到 `Hello Collier this is a speech test`。設定精靈語音步驟也列出 `Windows Speech` / `Built in` |
-
-### 6. 視窗貼齊、螢幕擷取、不同縮放、多螢幕、快捷鍵、連按兩次 Esc、密碼欄遮罩
-
-| 項目 | 結果 | 說明 |
-|---|---|---|
-| 視窗貼齊 | 失敗 | 對 Settings 視窗從標題附近拖到左緣再放開，視窗仍停在 `84,30,856,668`。畫面上看不到拖曳把手 |
-| 螢幕擷取 | 通過 | `COLLEO_WINDOWS_E2E=1` 下 `full_screen_capture_sends_the_primary_display` 單獨跑兩次都通過，畫面 1024×768，JPEG 開頭 `FF D8`。命令列 `colleo-windows --yes --mode dry-run` 有開始分享主螢幕，之後因沒有 OpenRouter 金鑰結束 |
-| 不同縮放 | 未驗證 | 這台只有 100% |
-| 多螢幕 | 未驗證 | 這台只有一個 1024×768 顯示器 |
-| 快捷鍵 | 失敗 | 預設 `Ctrl + Alt + Space` 曾開出第二個 Colleo 視窗 `728x383+148+4`，但畫面仍不可見。在 Shortcuts 重錄同一組鍵兩次，都存成 `ctrl+alt+ `，並跳出 `not a shortcut: ctrl+alt+`。見缺陷 4 |
-| 連按兩次 Esc | 通過 | `the_hooks_see_the_users_escape_twice_and_ignore_the_agents` 在完整 e2e 兩次都通過。圖形介面裡對真實任務連按兩次 Esc：**未驗證**，因為畫面不可見 |
-| 密碼欄遮罩 | 通過 | `private_background_session_types_and_presses_through_ui_automation` 單獨跑兩次都通過：密碼欄不列入元素表，密文沒有離開用戶端，名稱欄寫入後按鈕被按下 |
-
-## 缺陷
-
-### 缺陷 1：隔離鎖失敗
-
-- 嚴重度：最高
-- 重現：安裝後執行第 2 項的 lock 指令。已重現多次，再安裝後仍在。
-- 預期：`lock OK`
-- 實際：`its own folder does not work; its own folder does not work`
-- 影響：同事相關功能全部停測
-
-### 缺陷 2：Colleo 視窗畫不出來，點擊會穿透
-
-- 嚴重度：最高
-- 重現：安裝後啟動 Colleo，或開 Settings、設定精靈、Colleo 列。已在第一次啟動、重開、再安裝後重現。
-- 預期：看得到設定精靈、設定頁與 Colleo 列，並能用滑鼠操作。
-- 實際：處理程序與 UI Automation 視窗都在。桌面截圖、PrintWindow、另一路桌面操作都看不到 Colleo 像素。點 Colleo 列所在位置會點到後面的 `node.exe` 主控台。PrintWindow 得到全黑圖。
-- 紀錄：設定精靈主視窗曾位於 `816x728+104+-44`，有 44 像素超出螢幕上緣。
-- 截圖：`qa/screenshots/03-first-launch-desktop.png`、`qa/screenshots/05-colleo-printwindow-black.png`、`qa/screenshots/15-computeruse-desktop.webp`、`qa/screenshots/16-computeruse-click-through.webp`
-
-### 缺陷 3：`--quit` 造成主行程例外，程式沒有結束
-
-- 嚴重度：高
-- 重現：Colleo 執行中執行 `Colleo.exe --quit`。已重現兩次。
-- 預期：Colleo 結束。
-- 實際：出現錯誤對話框，Colleo 處理程序仍在。
-
-```text
-A JavaScript error occurred in the main process
-Uncaught Exception:
-TypeError: Object has been destroyed
-    at Timeout.follow [as _onTimeout] (C:\Program Files\Colleo\app\resources\app\main.js:196:38)
-```
-
-- 截圖：`qa/screenshots/09-quit-crash-desktop.png`（對話框本身也沒畫到桌面上；文字來自 UI Automation）
-
-### 缺陷 4：重錄「開啟 Colleo 列」快捷鍵時，空白鍵沒有記成 Space
-
-- 嚴重度：高
-- 重現：Settings > Shortcuts > Open the Colleo bar > Change，按下 Ctrl+Alt+Space。已重現兩次。
-- 預期：存成 `ctrl+alt+space`，畫面顯示 `Ctrl + Alt + Space`。
-- 實際：`app.json` 的 `open` 變成 `ctrl+alt+ `，畫面顯示 `Ctrl + Alt +`，並出現 `not a shortcut: ctrl+alt+`。
-
-### 缺陷 5：pytest 在這台 Windows 上有 9 項失敗
-
-- 嚴重度：中
-- 重現：`python -m pytest -p no:cacheprovider`，再重跑失敗項。兩次都是同樣 9 項。
-- 預期：通過，或依專案既有 Windows 略過規則處理。
-- 實際：見上方自動測試表。
-
-### 缺陷 6：完整 `e2e_windows` 行程以 ACCESS_VIOLATION 結束
-
-- 嚴重度：中
-- 重現：
+### 桌面 e2e
 
 ```powershell
 $env:COLLEO_PYTHON = (python -c "import sys; print(sys.executable)")
@@ -225,54 +60,193 @@ $env:COLLEO_WINDOWS_E2E = "1"
 cargo test --locked --manifest-path clients/Cargo.toml -p colleo-windows --test e2e_windows -- --nocapture
 ```
 
-已重現兩次，結束碼 `0xc0000005`。
+**通過**：4 passed，結束碼 0，2.98s。四項都在各自的行程裡跑完，沒有存取違規。
 
-- 預期：4 項都通過並正常結束。
-- 實際：
-  - 第一次：`drive_holds_are_tracked_released_and_kept_on_the_target`、`full_screen_capture_sends_the_primary_display`、`the_hooks_see_the_users_escape_twice_and_ignore_the_agents` 通過，之後行程存取違規。
-  - 第二次：擷取測試失敗，`uia: cache request: Unspecified error (0x80004005)`，隨後同樣存取違規。
-- 單獨重跑擷取與 Private 模式測試則通過。完整套件一起跑才不穩。
+## 這次指定項目
 
-### 缺陷 7：設定精靈主視窗超出螢幕上緣
+每一項只標 **通過**、**失敗** 或 **未驗證**。通過都附證據。
 
-- 嚴重度：低
-- 重現：第一次啟動，`onboarded` 仍為 false。
-- 預期：精靈完整出現在工作區內。
-- 實際：UI Automation 回報 `816x728+104+-44`。這台工作區高度 728。畫面本身也不可見，見缺陷 2。
+### A. 隔離鎖
+
+**失敗**
+
+```powershell
+& "C:\Program Files\Colleo\brain\python\python.exe" -I -m colleo.team.lock_windows
+```
+
+連續兩次結束碼都是 1。完整輸出：
+
+```text
+the lock around colleagues does not hold on this computer: it can delete what steers your own agents; it can move what steers your own agents
+for a colleague, code 1:
+it can delete what steers your own agents
+it can move what steers your own agents
+C:\Users\Docker\AppData\Local\ColleoWork\lock
+  O:S-1-5-21-2318093728-1308649824-1884992798-1000D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;S-1-5-21-2318093728-1308649824-1884992798-1000)
+C:\Users\Docker\AppData\Local\ColleoWork\lock\work
+  O:S-1-5-21-2318093728-1308649824-1884992798-1000D:AI(A;;0x1201bf;;;S-1-5-21-1179207750-1380930381-1281311563-4207)(A;OICIIO;0x1301bf;;;S-1-5-21-1179207750-1380930381-1281311563-4207)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;S-1-5-21-2318093728-1308649824-1884992798-1000)S:AI(ML;OICI;NW;;;LW)
+C:\Users\Docker\AppData\Local\ColleoWork\lock\state\tool
+  GetNamedSecurityInfo: The system cannot find the file specified.
+C:\Users\Docker\AppData\Local\ColleoWork\lock\state\tool\settings.json
+  GetNamedSecurityInfo: The system cannot find the path specified.
+C:\Users\Docker\.colleo
+  O:S-1-5-21-2318093728-1308649824-1884992798-1000D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)S:AI(ML;OICI;NWNRNX;;;ME)
+```
+
+第一行不是 `lock OK`。依規則，同事與任務委派沒有測。
+
+### B. 畫面
+
+**失敗**
+
+先確認 Colleo 已結束，再執行：
+
+```powershell
+& "C:\Program Files\Colleo\app\Colleo.exe" --show-in-captures
+```
+
+處理程序有起來。UI Automation 讀到設定精靈視窗 `104,0,816x728`。桌面截圖只有桌布、資源回收筒與工作列，看不到精靈。見 `qa/screenshots/cafcb5a-01-show-in-captures.png`。另一路桌面操作也看不到視窗，見 `qa/screenshots/cafcb5a-computeruse-desktop.webp`。
+
+結束後改用 `--show-in-captures --disable-gpu`。轉譯行程命令列出現 `--disable-gpu-compositing`，畫面仍看不到 Colleo 視窗。見 `qa/screenshots/cafcb5a-02-disable-gpu.png`。兩者差別只有 GPU 合成被關掉，可見度相同。
+
+滑鼠停在精靈按鈕上時，工具提示會畫出來，見 `qa/screenshots/cafcb5a-05-tooltip.png`。Settings > More 的 `Sandboxes` 提示也看得到，見 `qa/screenshots/cafcb5a-settings-more-tooltip.png`。主視窗本身仍是透明的。
+
+為了讀控制項，後來加上 `--force-renderer-accessibility`。這不改變畫面不可見的結果。
+
+設定精靈可用滑鼠依序走完：Agent → What is sent → Permissions → Voice → Browser → Team → Practice → Done。`app.json` 最後 `onboarded` 為 true。
+
+Settings 各頁都用滑鼠點過，UI Automation 讀到對應標題：
+
+- General、Models、Voice、Safety & Privacy、Colleagues、Browser、Phone & iPad
+- More 展開後：Sandboxes、Memory、Screens、Shortcuts
+
+已點到並看到狀態變化的控制項包括：Continue、I understand、Done、Models、More options（變成 Fewer options）、Dry-run / Background / Guide / Drive（`mode` 依序變成 `dry-run`、`background`、`guide`、`drive`，`driveConsent` 為 true）、Speak replies out loud（`voiceOn` 為 true）、How carefully: Thorough、Install、Sign in…、Setup wizard…、Shortcuts 的 Change。Models 頁較低的 Save 與 How carefully 要先捲動才進入視窗範圍，捲動後座標回到視窗內。
+
+Codex、Claude Code、Antigravity：精靈第 1 步寫 `Codex` / `Not on this computer yet.` / `Set up Codex` / `No ChatGPT plan is signed in on this computer yet.`。Team 步與 Settings > Colleagues 寫 Claude Code、Codex、AGY 都是 `Not on this computer yet.`，並有對應的 Set up 按鈕。這台 PATH 沒有 `codex`、`claude`、`agy`。偵測文字正確，但主畫面仍看不見。
+
+Colleo Browser：Settings > Browser 按 Install 後出現 `Installed. Your team uses it for websites.` 與 `Ready`。再按 Sign in…，出現可見的瀏覽器視窗，標題 `about:blank`，位置 `0,0,1024x728`，工作列也多了圖示。見 `qa/screenshots/cafcb5a-19-browser-signin.png`。
+
+### C. 滑鼠點擊與貼齊
+
+點擊：**通過**。Settings 在 Browser 頁時，滑鼠點 `230,242`（Models 按鈕），頁面標題變成 `Models`，並出現 `You choose who thinks with which model.`。設定精靈的 Continue 點在 `782,647` 後，`onboardingStep` 從 `agent` 變成 `share`。另一路桌面操作點視窗中心後，該點仍屬於 Colleo 視窗，沒有點到後面的桌面。見 `qa/screenshots/cafcb5a-computeruse-center-click.webp`。
+
+貼齊：**失敗**。Settings 視窗先在 `84,30,856x668`。從標題列 `500,90` 拖到螢幕左緣 `0,360`，放開後變成 `-404,293,856x668`，沒有變成左半邊。重開 Settings 後再拖一次，結果是 `-404,332,856x668`。兩次都重現。
+
+### D. `--quit`
+
+**通過**
+
+```powershell
+& "C:\Program Files\Colleo\app\Colleo.exe" --quit
+```
+
+第一次：結束前有 Colleo、colleo-windows 與內附 Python。8 秒後這些處理程序都消失，沒有錯誤框。見 `qa/screenshots/cafcb5a-17-after-quit.png`。
+
+第二次：重新啟動後再 `--quit`，8 秒後處理程序同樣全部消失，沒有錯誤框。見 `qa/screenshots/cafcb5a-18-after-quit.png`。
+
+### E. 重錄 Ctrl+Alt+Space
+
+**通過**
+
+Settings > Shortcuts > Open the Colleo bar > Change，畫面變成 `Press keys`。先錄成 `ctrl+alt+o`，確認錄製有作用。再 Change 並按下 Ctrl+Alt+Space，`app.json` 的 `open` 為 `ctrl+alt+space`，畫面顯示 `Ctrl + Alt + Space`。同樣步驟再做一次，結果相同。沒有出現 `not a shortcut`。
+
+### F. 設定精靈在螢幕內
+
+**通過**（位置）
+
+工作區是 `0,0,1024x728`。第一次啟動與從 Settings 再開，精靈視窗都是 `104,0,816x728`。上緣 0、下緣 728，左右也在 1024 之內。畫面本身仍不可見，見 B。
+
+### G. 自動測試
+
+見上方。pytest、cargo test、e2e 這次指定指令都通過。
+
+### H. 真的鎖
+
+**失敗**
+
+```powershell
+$env:COLLEO_APPRUN = "C:\Program Files\Colleo\bin\colleo-windows.exe"
+python -m pytest -p no:cacheprovider tests/test_team_lock_windows.py -v
+```
+
+`test_the_lock_holds_here` 有執行，沒有被略過。結果失敗：
+
+```text
+AssertionError: assert 'the lock around colleagues does not hold on this computer: it can delete what steers your own agents; it can move what steers your own agents' == ''
+```
+
+同一測試再跑一次仍失敗。其餘 5 項通過，1 項依 Windows 規則略過。
+
+## 上次缺陷
+
+| 上次缺陷 | 這次 |
+|---|---|
+| 1. 隔離鎖失敗 | 仍存在。現在的原因是同事能刪除、移動會左右自己代理的檔案。探測後 `lock\state\tool` 與 `settings.json` 已不存在 |
+| 2. 視窗畫不出來，點擊會穿透 | 仍存在。`--show-in-captures` 與再加上 `--disable-gpu` 都看不到主視窗。點擊穿透這次沒有重現：座標點擊打得到 Colleo，中心點也不再落到後面的桌面 |
+| 3. `--quit` 造成主行程例外，程式沒有結束 | 已修好。兩次都在 8 秒內結束，沒有錯誤框 |
+| 4. 重錄快捷鍵時空白鍵沒有記成 Space | 已修好。兩次成功重錄後 `open` 都是 `ctrl+alt+space` |
+| 5. pytest 有 9 項失敗 | 已修好。指定的完整 pytest 為 5613 passed |
+| 6. 完整 `e2e_windows` 以 ACCESS_VIOLATION 結束 | 已修好。4 項通過，結束碼 0 |
+| 7. 設定精靈超出螢幕上緣 | 已修好。視窗為 `104,0,816x728`，完整落在工作區內 |
+
+## 新發現
+
+### 新缺陷 1：Settings 拖到左緣不會貼齊左半邊
+
+- 嚴重度：中
+- 重現：打開 Settings，從標題列拖到螢幕左緣再放開。已重現兩次。
+- 預期：視窗貼齊左半邊。
+- 實際：視窗跟著游標移動，放開後停在 `-404,293,856x668` 或 `-404,332,856x668`，大小不變。
+- 說明：上一份報告已把視窗貼齊標為失敗。這次拖曳本身有作用，貼齊仍沒有發生。
+
+主視窗在 `--show-in-captures` 之後仍然看不見，列在上次缺陷 2，不另開新編號。
+
+## 未驗證
+
+- WSL 2 與沙盒：這台沒有巢狀虛擬化，`wsl --status` 無法完成
+- 多螢幕
+- 其他縮放比例
+- 麥克風：這次沒有重測內建語音辨識的實際聽寫
+- 同事與任務委派：隔離鎖沒有印出 `lock OK`
+- 圖形介面裡對真實任務連按兩次 Esc
+- 真的 Windows 10/11 上的透明視窗繪製
 
 ## 要在真的 Windows 10/11 上補測
 
-這台是 Windows Server 2022，單一 1024×768、100% 縮放，且沒有巢狀虛擬化。下列項目要在真的 Windows 10/11 補測：
+這台是 Windows Server 2022，單一 1024×768、100% 縮放，使用虛擬顯示驅動，且沒有巢狀虛擬化。下列項目要在真的 Windows 10/11 補測：
 
-- Colleo 透明視窗是否畫得出來、滑鼠是否點得到
+- `--show-in-captures` 之後，設定精靈、Settings 與 Colleo 列是否畫得出來
 - 不同縮放比例
-- 多螢幕與 Screens 頁的分工
-- WSL 2 沙盒（需先 `wsl --install --no-distribution` 並重開機）
-- 圖形介面裡對真實任務連按兩次 Esc
+- 多螢幕與 Screens 頁
+- WSL 2 沙盒
+- 麥克風與內建語音辨識
 - 同事與任務委派（須先讓隔離鎖印出 `lock OK`）
-- 以系統管理員身分操作安裝精靈時，一般權限的桌面操作能否直接點到提升權限的對話框
+- Settings 拖到左緣是否貼齊
 
 ## 項目總表
 
 | 項目 | 結果 |
 |---|---|
-| MSI 建置 | 通過 |
-| pip 開發安裝 | 通過 |
-| pytest | 失敗 |
-| cargo test | 通過 |
-| 安裝、啟動、解除安裝、再安裝 | 失敗 |
-| 隔離鎖 `lock OK` | 失敗 |
-| 設定頁與按鈕 | 失敗 |
-| Codex / Claude Code / Antigravity 偵測與未登入提示 | 失敗 |
+| MSI 建置與安裝 | 通過 |
+| A 隔離鎖 `lock OK` | 失敗 |
+| B `--show-in-captures` 看得到視窗 | 失敗 |
+| B `--disable-gpu` 看得到視窗 | 失敗 |
+| B 設定精靈 | 失敗（流程可走完，畫面看不見） |
+| B 設定頁與按鈕 | 失敗（頁面可切換、按鈕可點，畫面看不見） |
+| B Codex / Claude Code / Antigravity 偵測 | 失敗（文字正確，畫面看不見） |
+| B Colleo Browser | 通過 |
+| C 滑鼠點設定按鈕 | 通過 |
+| C 拖到左緣貼齊 | 失敗 |
+| D `--quit` | 通過 |
+| E 重錄 Ctrl+Alt+Space | 通過 |
+| F 設定精靈在螢幕內 | 通過 |
+| G pytest | 通過 |
+| G cargo test | 通過 |
+| G e2e_windows | 通過 |
+| H `test_the_lock_holds_here` | 失敗（有執行，沒有略過） |
 | 同事 | 未驗證 |
 | 任務委派 | 未驗證 |
-| Colleo Browser | 失敗 |
-| 沙盒 | 未驗證 |
-| 內建語音辨識 | 通過 |
-| 視窗貼齊 | 失敗 |
-| 螢幕擷取 | 通過 |
-| 不同縮放 | 未驗證 |
+| 沙盒 / WSL 2 | 未驗證 |
 | 多螢幕 | 未驗證 |
-| 快捷鍵 | 失敗 |
-| 連按兩次 Esc | 通過 |
-| 密碼欄遮罩 | 通過 |
+| 其他縮放 | 未驗證 |
+| 麥克風 | 未驗證 |
