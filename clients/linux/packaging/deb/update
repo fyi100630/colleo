@@ -12,6 +12,7 @@ version and is newer than the installed one. The installed package is kept first
 
 import hashlib
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -50,6 +51,12 @@ def take(source, digest, to):
         sys.exit("The downloaded file changed after it was checked, so it was not installed.")
 
 
+def allow_apt(path, mode):
+    """apt reads the file as a user of its own; nobody else needs to."""
+    os.chown(path, 0, pwd.getpwnam("_apt").pw_gid)
+    Path(path).chmod(mode)
+
+
 def keep(work):
     """The installed package again as a file: its own files, control data and scripts."""
     tree = Path(work) / "tree"
@@ -81,7 +88,7 @@ def apt(deb, *more):
 
 def install(source, digest, version):
     with tempfile.TemporaryDirectory(dir=KEPT) as work:
-        os.chmod(work, 0o755)  # apt reads the file as its own user
+        allow_apt(work, 0o710)
         deb = Path(work) / "colleo.deb"
         take(source, digest, deb)
         name, got, had = field(deb, "Package"), field(deb, "Version"), installed()
@@ -92,7 +99,7 @@ def install(source, digest, version):
         if run("dpkg", "--compare-versions", got, "gt", had).returncode:
             sys.exit("The update would go back to an older version, so it was not installed.")
         keep(work)
-        os.chmod(deb, 0o644)
+        allow_apt(deb, 0o640)
         if why := apt(deb):
             sys.exit(f"Could not replace Colleo ({why}). Nothing was changed.")
 

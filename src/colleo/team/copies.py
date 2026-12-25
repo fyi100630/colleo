@@ -45,6 +45,8 @@ def _git() -> str:
 
 
 async def git(folder: Path, *args: str, check=True) -> str:
+    if sys.platform == "linux" and not os.access("/usr/bin/git", os.X_OK):  # Ubuntu comes without it
+        raise CopyError("Projects need git, which is not on this computer. Install it with: sudo apt install git")
     p = await asyncio.create_subprocess_exec(
         _git(),
         "-c",

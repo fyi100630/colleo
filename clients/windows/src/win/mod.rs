@@ -64,6 +64,9 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 pub fn app_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client_core::app::Parts, String> {
     use colleo_client_core::hands::HandsBackend;
 
+    if hello.own_screen {
+        return Err("Colleo has no screen of its own on Windows.".into()); // it would act on the user's
+    }
     let target = match hello.private.as_deref() {
         Some(name) => Some(crate::app::pick(&probe::running(), name, &probe::start_time)?),
         None => None,
@@ -83,6 +86,7 @@ pub fn app_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client
         opener: Some(Box::new(shell::open)),
         desktop: Some(Box::new(shell::desktop)),
         takeover: true,
+        kept: None,
         hands: Some(Box::new(|| {
             Ok(HandsBackend {
                 input: Box::new(input::WinInput::users()),

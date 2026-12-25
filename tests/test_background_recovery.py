@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from colleo.brain.prompt import BACKGROUND_HINT, system_prompt
+from colleo.brain.prompt import BACKGROUND_HINT, OWN_SCREEN_HINT, system_prompt
 from colleo.decide.fake import FakeDecider
 from colleo.providers.fake import FakeProvider
 from colleo.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -446,3 +446,24 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_background_with_a_screen_of_its_own_is_told_so_and_opens_the_app_there(monkeypatch):
+    """Linux: a step on the picture of the user's screen is refused, and the task goes on."""
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [["click 50 50"], ['open "Text Editor"', 'done "open"']], seen)
+
+    async def run():
+        async with client("background", platform="linux", capabilities=["screen.own"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="write a note")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, first, "users_screen: that is the user's screen, and Background only looks at it")
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == 'open "Text Editor"'
+
+    asyncio.run(run())
+    assert OWN_SCREEN_HINT in seen[0][1] and BACKGROUND_HINT not in seen[0][1]
+    feedback = seen[1][1][seen[1][1].index("Feedback") :]
+    assert "did not run" in feedback and "work in the app that opens" in feedback, feedback[:400]

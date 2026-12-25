@@ -32,6 +32,7 @@ class Preview:
         self.agent = None
         self.asked = None  # what the client was last told
         self.drag = None
+        self.seen = False  # a picture of Colleo's own screen came in this task
 
     @property
     def shown(self):
@@ -39,6 +40,9 @@ class Preview:
 
     def picture(self, e):
         w = e["window"]
+        if not self.seen:
+            self.seen = True
+            self.update()
         self.ratio = w[3] / max(1, w[2])
         if self.view.shown:
             self.view.page.call("picture", e)
@@ -49,15 +53,18 @@ class Preview:
 
     def update(self):
         app, ui = self.ui.app, self.ui
-        bound = app.bound_pid
+        bound = "own screen" if app.own_screen and app.status == "connected" else app.bound_pid
         if app.current and bound:
             self.agent = bound
         elif not app.current:
             self.agent = ui.agent_cursor = None
+            self.seen = False
         show = wanted(
             ui.settings["showPreview"], app.mode, bool(app.current), app.hands_on, app.preview_dismissed,
             self.agent, 0 if ui.unseen else ui.last_pid,
         )  # fmt: skip
+        asks = show  # its own screen is empty at first, and then there is nothing to show
+        show = show and (self.seen or not app.own_screen)
         if show and not self.view.shown:
             self.place()
         if not show:
@@ -66,7 +73,7 @@ class Preview:
         self.view.show(show)
         # The wall shows Colleo's own work as well.
         wall, large = ui.teamwork.films("colleo")
-        ask = {"op": "preview", "on": show or wall, "large": self.expanded or large}
+        ask = {"op": "preview", "on": asks or wall, "large": self.expanded or large}
         if app.status != "connected":
             self.asked = None
         elif ask != self.asked:
@@ -78,7 +85,8 @@ class Preview:
         steps = (task or {}).get("steps") or [{}]
         paused = v["run"]["paused"]
         return {
-            "app": v["bound"] or "Colleo",
+            "app": self.ui.say("Colleo's own screen") if self.ui.app.own_screen else v["bound"] or "Colleo",
+            "own": self.ui.app.own_screen,
             "state": "Your turn" if self.ui.app.hands_on else "Paused" if paused else "Working",
             "paused": paused, "handsOn": self.ui.app.hands_on, "expanded": self.expanded,
             "intent": self.ui.say(steps[-1].get("text", ""), steps[-1].get("detail", "")), "cursor": self.ui.agent_cursor,

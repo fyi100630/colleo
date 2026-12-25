@@ -141,7 +141,8 @@ class Engine:
         # A folder of its own also gives it its own key store: nothing is
         # shared with an Ardia the user has. The control socket stays closed;
         # Colleo's framework uses the port, which only this Mac can reach.
-        argv = [str(exe), "--data-dir", str(self.data), "--no-ipc"]
+        first = linux.launch(exe, how == HIDDEN) if sys.platform == "linux" else [str(exe)]
+        argv = [*first, "--data-dir", str(self.data), "--no-ipc"]
         if how != IMPORT:  # Ardia's first steps offer the import
             argv.append("--no-onboarding")
         if how not in PRIVATE:  # nobody can steer it while the user types a password

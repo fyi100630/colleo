@@ -63,6 +63,7 @@ os.environ.setdefault(
 )
 
 APP_ID = desktop.APP_ID
+SHARE_KEPT = Path.home() / ".colleo/desktop-share.json"
 
 
 def idle(fn, *args):
@@ -219,6 +220,9 @@ def open_link(uri):
 # What a screen reader and the list of windows call them.
 
 
+REACH = cairo.RectangleInt(-16000, -16000, 32000, 32000)
+
+
 class Floating:
     """A see-through window above the others that takes clicks only where the page has something."""
 
@@ -336,6 +340,8 @@ class Floating:
         region = cairo.Region()
         for x, y, w, h, _ in self.rects:
             region.union(cairo.RectangleInt(x, y, w, h))
+        # X counts to 32767: parts further out than that would end the whole app with a BadMatch.
+        region.intersect(REACH)
         taken = cairo.Region() if self.through else region
         if self.ui.here.forgets_shapes:
             # GNOME 42 (Ubuntu 22.04) on Wayland forgets it with every new picture, and then the whole
@@ -360,6 +366,7 @@ class Floating:
             for r in self.rects:
                 for box in rounded(*r):
                     solid.union(cairo.RectangleInt(*box))
+            solid.intersect(REACH)
             gdk.shape_combine_region(solid, 0, 0)
 
     def pointer_went(self, x, y):
@@ -580,6 +587,16 @@ class UpdatePort:
 
 
 class Ui(shared.Shared, Gtk.Application):
+    own_screen_here = True
+
+    def share_kept(self):
+        return SHARE_KEPT.exists()
+
+    def ui_share_again(self, _view):
+        """The client keeps what the desktop's share dialog was told to remember (remembered.rs)."""
+        SHARE_KEPT.unlink(missing_ok=True)
+        self.app.reconnect()
+
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.started = False

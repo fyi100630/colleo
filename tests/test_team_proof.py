@@ -15,7 +15,12 @@ from colleo.team.store import Colleague, TeamStep, TeamStore, addressed
 from tests.test_team_office import run, until, world  # noqa: F401
 
 mac = pytest.mark.skipif(sys.platform == "win32", reason="colleagues need macOS")
-locked = pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="there is no lock")
+WHY = "" if sys.platform == "darwin" else "there is no lock"
+if sys.platform == "linux":
+    from colleo.team import lock_linux
+
+    WHY = lock_linux.missing()  # no bubblewrap here, or it may not start
+locked = pytest.mark.skipif(bool(WHY), reason=WHY)
 
 
 def test_commands_that_prove_nothing_are_not_proof():

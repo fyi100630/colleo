@@ -170,7 +170,10 @@ def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = 
     exe = find(cli, env, home)
     if not exe:
         return MISSING
-    child = chatgpt.child_env(exe, env, home)
+    module = chatgpt
+    if cli.id == "antigravity":
+        from .providers import antigravity as module
+    child = module.child_env(exe, env, home)
     child.update({k: env[k] for k in _CONFIG_VARS if k in env})
     r = run_status([exe, *cli.args], child, str(home), timeout)
     if r is None:

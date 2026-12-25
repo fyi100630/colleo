@@ -24,6 +24,8 @@ pub const DEVICE_KEYBOARD: u32 = 1;
 pub const DEVICE_POINTER: u32 = 2;
 /// ScreenCast cursor mode: drawn into the frames (so the model sees it).
 pub const CURSOR_EMBEDDED: u32 = 2;
+/// `persist_mode`: until the user takes it back.
+pub const PERSIST_UNTIL_REVOKED: u32 = 2;
 /// How long a started stream may take to deliver its first frame.
 pub const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 

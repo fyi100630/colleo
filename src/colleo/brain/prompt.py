@@ -179,6 +179,24 @@ BACKGROUND_HINT = (
     "the front), and keys go to it all the same: never open it again to bring it forward."
 )
 
+# The same mode on Linux, where it works on a screen of its own (`screen.own`).
+OWN_SCREEN_HINT = (
+    "Mode: background, with a screen of your own beside the user's. As long as nothing is open on yours, the "
+    "screenshot shows the user's screen: only look at it, answer about it or draw on it; nothing there can be clicked "
+    'or typed into. To do something, open "App Name" (a folder or a web address works too): it starts on your screen, '
+    "with the user's own files, and fills it, and the screenshots show your screen from then on. There the pointer, "
+    "the keyboard and the clipboard are yours alone: click anywhere, drag, scroll and use the app's own shortcuts "
+    "freely. What the user has open stays theirs and is not on your screen: open the file or page again there. open "
+    '"App Name" again brings an open app back, and open "user screen" shows the user\'s screen once more. '
+    "The user can neither see nor use your screen: never ask them to type a password, unlock a keyring or sign in "
+    "there. When an app needs that, say in one `say` line that it can not be used on your screen and that Drive mode "
+    "can use the one on theirs, then write done. "
+    "System-wide shortcuts (app search, the app switcher) do nothing. Save what you make to a file and say where it "
+    "is: the user does not see your screen, and what is not saved is lost. A plain grey picture is your screen while "
+    "nothing is open on it yet: the user's screen can not be shown at that moment (a password field, or it is not "
+    "shared), which does not keep you from opening an app."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

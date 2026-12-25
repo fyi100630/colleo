@@ -1929,7 +1929,7 @@ def cmd_serve(args):
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)):
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
@@ -1939,6 +1939,9 @@ def cmd_serve(args):
             return 2
         if isinstance(exc, socket.gaierror):
             print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        if isinstance(exc, PermissionError) and exc.errno is None:  # what `socket_path` says about ~/.colleo
+            print(f"error: {exc}", file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:

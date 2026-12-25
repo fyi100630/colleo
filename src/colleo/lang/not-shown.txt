@@ -379,3 +379,4 @@ GPT
 Landlock takes no rule for the network
 {0} GB
 Colleagues need Git for Windows, from git-scm.com. Install it, then try again
+Projects need git, which is not on this computer. Install it with: sudo apt install git

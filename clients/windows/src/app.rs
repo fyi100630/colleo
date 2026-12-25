@@ -50,6 +50,7 @@ fn fake(hello: &Hello) -> Result<Parts, String> {
         desktop: None,
         takeover: true,
         hands: None,
+        kept: None,
     })
 }
 

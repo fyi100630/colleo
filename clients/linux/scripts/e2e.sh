@@ -56,6 +56,9 @@ if ! read -r DISPLAY_NUM <"$SCRATCH/display" || [[ ! "$DISPLAY_NUM" =~ ^[0-9]+$ 
 fi
 printf 'Xvfb ready on display :%s\n' "$DISPLAY_NUM"
 export DISPLAY=":$DISPLAY_NUM"
+# From a Wayland desktop the fixtures would open on the user's screen instead.
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export GDK_BACKEND=x11 XDG_SESSION_TYPE=x11
 
 # The accessibility bus (at-spi2-core). The registry daemon starts on demand.
 LAUNCHER=""
@@ -66,6 +69,8 @@ if [ -z "$LAUNCHER" ]; then
   echo "at-spi-bus-launcher not found: install at-spi2-core" >&2
   exit 2
 fi
+# dbus-broker would have the user's systemd start it, which is not on this private bus.
+export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon
 "$LAUNCHER" --launch-immediately >"$SCRATCH/atspi.log" 2>&1 &
 PIDS+=($!)
 export NO_AT_BRIDGE=0 GTK_A11Y=atspi

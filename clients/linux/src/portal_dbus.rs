@@ -27,6 +27,7 @@ use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas, PixelFormat};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
+use crate::remembered::Remembered;
 use crate::secure::{self, Mask};
 
 fn e<E: std::fmt::Display>(err: E) -> String {
@@ -196,17 +197,27 @@ impl Portal {
     }
 
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    /// session). Shows the compositor's picker, unless `remembered` holds the
+    /// user's choice from before.
+    pub fn start(mut self, private: bool, remote: bool, remembered: &Remembered) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
+        // The dialog gets a switch to remember the choice. Older desktops ignore this.
+        let before = remembered.token();
+        let remember = |o: &mut Options| {
+            o.insert("persist_mode", Value::from(portal::PERSIST_UNTIL_REVOKED));
+            if let Some(token) = &before {
+                o.insert("restore_token", Value::from(token.clone()));
+            }
+        };
         if remote {
             let token = self.token();
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
+            remember(&mut o); // here for the screen too: the portal refuses it below
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
             // For characters no key has (`clipboard`). Older desktops lack it.
             let _ = self.conn.call_method(
@@ -223,6 +234,9 @@ impl Portal {
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        if !remote {
+            remember(&mut o);
+        }
         if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
@@ -251,6 +265,12 @@ impl Portal {
         let devices = results.get("devices").and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
         let clipboard = matches!(results.get("clipboard_enabled").map(|v| &**v), Some(Value::Bool(true)));
         let may_post = devices & (portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER) != 0;
+        // Shared without input: remembering that would refuse Drive for good, without a question.
+        let next = results
+            .get("restore_token")
+            .and_then(|v| String::try_from(v.clone()).ok());
+        let wrong = private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW);
+        remembered.keep(next.filter(|_| (may_post || !remote) && !wrong));
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
             return Err("Private mode needs a window, and a whole screen was picked".into());
         }

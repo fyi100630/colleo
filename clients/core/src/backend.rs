@@ -36,6 +36,10 @@ pub trait Capture {
     fn look(&mut self, _display: u32, _plan: &CapturePlan, _size: [u32; 2]) -> Result<Vec<u8>, String> {
         Err("this client cannot watch it".into())
     }
+    /// The picture is of the user's own screen, in a Background that works on another.
+    fn users(&self) -> bool {
+        false
+    }
     /// Password fields blacked out of the last frame, `[x, y, w, h]` as parts of it.
     fn covered(&self) -> Vec<[f64; 4]> {
         Vec::new()

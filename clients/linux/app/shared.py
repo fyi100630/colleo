@@ -849,12 +849,17 @@ class Shared(team_windows.TeamPages):
             **self.app.settings_view(), "team": team, "login": self.here.autostart.exists(), "version": self.version,
             "languages": [[c, n] for c, n in words.NAMES], "microphones": self.mics, "apps": self.running_apps,
             "permissions": self.here.permissions(self.mics, w), "stopKey": self.stop_keys(),
-            "reserved": self.reserved, "update": self.updates.view(), "reported": self.reported, "pane": "general", "disclosure": self.disclosure(), "sharing": self.sharing(), "sendsTo": self.sends_to(), "keyCheck": self.key_check,
+            "reserved": self.reserved, "update": self.updates.view(), "reported": self.reported, "pane": "general", "disclosure": self.disclosure(), "sharing": self.sharing(), "shareKept": self.share_kept(), "ownScreen": self.own_screen_here, "sendsTo": self.sends_to(), "keyCheck": self.key_check,
             "qr": self.qr if code else None, "browser": self.browser.view(), "sandboxes": self.sandboxes.view(w),
             "screens": self.teamwork.screen_list(), "voices": self.voice_list, "sharedScreen": self.teamwork.unshared(), "teamProblem": self.app.team_problem and w(self.app.team_problem),
         }  # fmt: skip
 
     qr_code, qr = None, None
+    own_screen_here = False  # whether Colleo can work on a screen of its own on this system
+
+    def share_kept(self):
+        """Whether the desktop remembers what the user shares."""
+        return False
 
     def sends_to(self):
         """Who gets data: the brain's own list once it has said it, else by the settings."""
@@ -1142,6 +1147,8 @@ class Shared(team_windows.TeamPages):
             self.board.clear()
         elif "pause" in e:
             self.board.pause(e["pause"])
+        elif "result" in e:
+            self.board.result(e["result"], now)
         elif "places" in e:
             self.board.follow({}, dict(e["places"]), self.display_at, now)
         elif "line" in e:
@@ -1152,7 +1159,10 @@ class Shared(team_windows.TeamPages):
                 error = str(why)
             if self.client:
                 self.client.send({"op": "drawn", "cmd_id": e.get("cmd_id"), "error": error})
-            if goal:
+            if goal and goal[0] >= core.OWN_SCREEN:
+                self.agent_cursor = list(goal[:2])  # for the preview: it is on none of the user's screens
+                self.changed()
+            elif goal:
                 self.ripple.go(*self.to_ui(*goal[:2]))
                 self.agent_cursor = list(goal[:2])
                 if self.app.mode == "drive" or self.app.run_state["takeover"]:

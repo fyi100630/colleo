@@ -32,6 +32,8 @@ const COORD_SCREEN: u32 = 0;
 const COORD_WINDOW: u32 = 1;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The accessibility bus starts with the first question on Colleo's own screen.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an app that was just asked for its tree may take to show it,
 /// and after how long without one it counts as an app that has none.
@@ -54,7 +56,20 @@ impl DbusSource {
     /// Called only for Private mode (an element table of the bound target);
     /// full-screen sessions never connect, so they never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
-        let session = Connection::session().map_err(e)?;
+        DbusSource::over(Connection::session().map_err(e)?)
+    }
+
+    /// Of the apps on Colleo's own screen, which have a session bus of their own.
+    pub fn at(bus: &str) -> Result<DbusSource, String> {
+        let session = zbus::blocking::connection::Builder::address(bus)
+            .map_err(e)?
+            .method_timeout(START_TIMEOUT)
+            .build()
+            .map_err(e)?;
+        DbusSource::over(session)
+    }
+
+    fn over(session: Connection) -> Result<DbusSource, String> {
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
         // trees once an assistive technology is announced. Best effort.
         let _ = session.call_method(

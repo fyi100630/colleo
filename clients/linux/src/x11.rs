@@ -25,7 +25,7 @@ use x11rb::protocol::xproto::{
     MapState, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
-use x11rb::rust_connection::RustConnection;
+use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::atspi::{Layout, Placed};
@@ -65,6 +65,29 @@ pub struct X11 {
 impl X11 {
     pub fn connect() -> Result<X11, String> {
         let (conn, screen) = RustConnection::connect(None).map_err(e)?;
+        X11::over(conn, screen)
+    }
+
+    /// Colleo's own screen: with its key, as the user's says nothing of it.
+    pub fn at(place: &crate::own::Place) -> Result<X11, String> {
+        use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
+        let parsed = parse_display(Some(&place.display)).map_err(e)?;
+        let stream = parsed
+            .connect_instruction()
+            .find_map(|to| DefaultStream::connect(&to).ok())
+            .ok_or("x11: Colleo's own screen does not answer")?
+            .0;
+        let key = b"MIT-MAGIC-COOKIE-1".to_vec();
+        let conn = RustConnection::connect_to_stream_with_auth_info(stream, 0, key, place.cookie.clone()).map_err(e)?;
+        X11::over(conn, 0)
+    }
+
+    /// The connection itself, for who keeps the windows there.
+    pub fn into_parts(self) -> (RustConnection, Window) {
+        (self.conn, self.root)
+    }
+
+    fn over(conn: RustConnection, screen: usize) -> Result<X11, String> {
         let root = conn.setup().roots[screen].root;
         let atom = |name: &[u8]| -> Result<u32, String> {
             Ok(conn.intern_atom(false, name).map_err(e)?.reply().map_err(e)?.atom)
@@ -140,6 +163,51 @@ impl X11 {
             viewable: attrs.map_state == MapState::VIEWABLE,
             hidden,
         })
+    }
+
+    /// The window in front, on a screen whose window manager says so.
+    pub fn front_window(&self) -> Option<Window> {
+        let id = *self.prop32(self.root, self.atoms.active, AtomEnum::WINDOW, 1).first()?;
+        (id != x11rb::NONE).then_some(id)
+    }
+
+    /// The windows there, the one in front last, each with the names of its app.
+    pub fn named_windows(&self) -> Vec<(Window, Vec<String>)> {
+        let all = self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 256);
+        let names = |w: Window| {
+            let pid = self
+                .prop32(w, self.atoms.wm_pid, AtomEnum::CARDINAL, 1)
+                .first()
+                .copied();
+            let mut names = pid.map(crate::proc::names).unwrap_or_default();
+            names.extend(self.class_names(w));
+            names
+        };
+        all.into_iter().map(|w| (w, names(w))).collect()
+    }
+
+    /// The processes that are connected to this display. The server has them from
+    /// the kernel, so no app can say it is another one.
+    pub fn clients(&self) -> Result<Vec<u32>, String> {
+        use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+        self.conn.res_query_version(1, 2).map_err(e)?.reply().map_err(e)?;
+        let all = ClientIdSpec {
+            client: 0,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        let said = self.conn.res_query_client_ids(&[all]).map_err(e)?.reply().map_err(e)?;
+        let mut pids: Vec<u32> = said.ids.iter().filter_map(|id| id.value.first().copied()).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
+    }
+
+    /// Ask the window manager to bring it to the front.
+    pub fn activate(&self, w: Window) -> Result<(), String> {
+        let ask = xproto::ClientMessageEvent::new(32, w, self.atoms.active, [2, 0, 0, 0, 0]);
+        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn.send_event(false, self.root, to, ask).map_err(e)?;
+        self.conn.sync().map_err(e)
     }
 
     /// The process of the window in front.
@@ -411,6 +479,8 @@ pub struct X11Capture {
     private_ok: bool,
     /// Finds the password fields to black out; None: only in tests of the picture itself.
     pub mask: Option<Mask>,
+    /// Colleo's own screen: none of the interface's windows are there to leave out.
+    pub own: bool,
     covered: Vec<[f64; 4]>,
 }
 
@@ -440,6 +510,7 @@ impl X11Capture {
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
             mask: None,
+            own: false,
             covered: Vec::new(),
         })
     }
@@ -535,7 +606,11 @@ impl X11Capture {
         let over = |r: &[f64; 4]| {
             r[0] < (x + w) as f64 && r[1] < (y + h) as f64 && r[0] + r[2] > x as f64 && r[1] + r[3] > y as f64
         };
-        let hide: Vec<_> = colleo_client_core::app::hidden().into_iter().filter(over).collect();
+        let hide: Vec<_> = colleo_client_core::app::hidden()
+            .into_iter()
+            .filter(|_| !self.own)
+            .filter(over)
+            .collect();
         self.leave_out(&mut canvas, [x, y], &hide);
         Ok(canvas)
     }

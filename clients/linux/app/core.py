@@ -18,11 +18,13 @@ import models
 import notices
 import store as stores
 from choosing import Choosing
+from ink import OWN_SCREEN
 from team import DESK_ASKS_ONE, DESK_BEHIND, Teaming
 from wizard import Wizard
 
 CAPABILITIES = ["draw", "draw.visible", "task.pause", "task.steer", "plan", "team", "team.desk", "live", "voice.out"]
 # An approval in the first half second was already on its way (BuddyModel.approveSettle).
+KEPT = "own-screen:kept"  # the question about an app left there
 SETTLE = 0.5
 RETRIES = (0.5, 1, 2, 4, 8)
 SILENT, SILENT_STOP = 2, 12  # seconds without sound: a warning, and the microphone closes
@@ -51,13 +53,14 @@ DONE = {
 DRAWN = ("box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "pen", "marker", "step", "label", "text")
 
 
-DESK_ASKS = "Your desktop asks first: choose what to share and press Share. If it asks about shortcuts, press Add."
-DESK_ASKS_HANDS = "Your desktop asks first: turn on “Allow Remote Interaction”, then press Share. If it asks about shortcuts, press Add."
+DESK_ASKS = "Your desktop asks first: choose what to share, leave “Remember This Selection” on so it does not ask again, and press Share. If it asks about shortcuts, press Add."
+DESK_ASKS_HANDS = "Your desktop asks first: turn on “Allow Remote Interaction”, leave “Remember This Selection” on so it does not ask again, then press Share. If it asks about shortcuts, press Add."
 
 # Background may borrow the mouse when the user lets it, for one task.
 DESK_ASKS_LENT = (
-    "Your desktop asks first: choose the window of {0} and press Share. To let Colleo borrow your mouse when you "
-    "agree to it, turn on “Allow Remote Interaction” there too. If it asks about shortcuts, press Add."
+    "Your desktop asks first: choose the window of {0}, leave “Remember This Selection” on so it does not ask again, "
+    "and press Share. To let Colleo borrow your mouse when you agree to it, turn on “Allow Remote Interaction” there "
+    "too. If it asks about shortcuts, press Add."
 )
 
 NO_APP = "Background works in one app. Open the app first, or pick it in Settings."
@@ -218,11 +221,18 @@ class App(Choosing, Teaming, Wizard):
         return "background" if mode == "drive" and not self.settings["driveConsent"] else mode
 
     @property
+    def own_screen(self):
+        """Background looks at the user's screen and works on one of its own, where it has a
+        real pointer and keyboard and the user's go on undisturbed (own.rs, both.rs)."""
+        s = self.settings
+        return self.mode == "background" and s["captureMode"] == "screen" and s["backgroundOn"] == "own"
+
+    @property
     def bound(self):
         """The one app this session sees: the user's choice, or the app they are in for Background."""
         if self.settings["captureMode"] == "app":
             return self.settings["privateApp"] or None
-        return self.front[0] if self.front and self.mode == "background" else None
+        return self.front[0] if self.front and self.mode == "background" and not self.own_screen else None
 
     @property
     def private(self):
@@ -246,7 +256,8 @@ class App(Choosing, Teaming, Wizard):
         return {
             "op": "hello", "mode": self.mode, "private": self.private, "private_name": self.bound,
             "drive_consent": s["driveConsent"],
-            "takeover": self.mode == "background" and s["driveConsent"], "confirmations": s["confirmRisky"],
+            "own_screen": self.own_screen, "own_keyring": self.own_screen and s["ownKeyring"] is True,
+            "takeover": self.mode == "background" and s["driveConsent"] and not self.own_screen, "confirmations": s["confirmRisky"],
             "app_notes": True, "also": self.also(), "hands": s["phoneControl"],
             "capabilities": can,
         }  # fmt: skip
@@ -285,7 +296,7 @@ class App(Choosing, Teaming, Wizard):
         """Start the brain when it is not running, then ask for a session."""
         if self.status == "connecting":
             return
-        if self.mode == "background" and not self.bound:
+        if self.mode == "background" and not self.bound and not self.own_screen:
             self.front = self.port.front_app()
             if not self.bound and self.port.front_later(self.connect):
                 return  # the desktop has not said yet which app that is
@@ -298,7 +309,8 @@ class App(Choosing, Teaming, Wizard):
             self.wanted.clear()
             return self.show_problem(self.missing_key)
         self.status, self.note, self.desk_waits = "connecting", "Starting Colleo on this Mac", False
-        self.hello = self.greeting()
+        self.hellos += 1
+        self.hello = {**self.greeting(), "n": self.hellos}
         self.port.changed()
         hello = self.hello
 
@@ -442,7 +454,11 @@ class App(Choosing, Teaming, Wizard):
             wanted, self.live_wanted = self.live_wanted, None
             self.start_live(call=wanted == "call")
 
+    hellos = 0  # sessions asked for so far
+
     def on_closed(self, e):
+        if e.get("n", self.hellos) != self.hellos:
+            return  # the one before: its brain ended for another model
         why = e.get("error") or "The session ended."
         if self.consent or "did not accept" in why:  # core/src/consent.rs
             self.agreed()
@@ -466,7 +482,11 @@ class App(Choosing, Teaming, Wizard):
 
         def tell():
             self.capture_wait = None
-            text = notices.capture(why, self.settings["captureMode"] == "app" or self.mode == "background")
+            if self.own_screen and self.current:
+                return  # it goes on with its own
+            text = notices.capture(
+                why, self.settings["captureMode"] == "app" or self.mode == "background" and not self.own_screen
+            )
             if text != self.capture_said:
                 self.capture_said = text
                 self.set_state("error", notices.fit(self.words(text)))
@@ -591,7 +611,7 @@ class App(Choosing, Teaming, Wizard):
         """The brain's reason, or what this computer knows better: why it got no picture."""
         if "no frames captured" not in text:
             return text
-        one = self.settings["captureMode"] == "app" or self.mode == "background"
+        one = self.settings["captureMode"] == "app" or self.mode == "background" and not self.own_screen
         return notices.capture(self.capture_problem, one) if self.capture_problem else notices.NO_PICTURE
 
     def brain_run_state(self, d):
@@ -620,6 +640,8 @@ class App(Choosing, Teaming, Wizard):
             self.plan_next = False  # the switch covers one request
             self.hands_on = self.preview_dismissed = False
             self.answer, self.problem = "", False
+            self.port.draw({"result": ""})
+            self.withdraw(KEPT)
         if self.wizard_task(task):
             self.history.tasks.remove(task)  # a first look is no work of theirs
             return
@@ -631,11 +653,16 @@ class App(Choosing, Teaming, Wizard):
         self.history.save()
         if before == d["state"] or not over:
             return
+        self.ask_kept()
         note = (task["notes"] or [""])[-1].strip()
         if d["state"] == "done":
             self.set_state("done")
             if note:
                 self.show_answer(self.known(note))
+                # The orb says it for a moment only. An `answer` of the task has a card already.
+                drawn = any(s["line"].startswith("answer ") and s["state"] == "done" for s in task["steps"])
+                if not drawn and not self.live:
+                    self.port.draw({"result": self.answer})
         elif run in self.stopped_by_user:
             self.stopped_by_user.discard(run)
         else:
@@ -665,7 +692,7 @@ class App(Choosing, Teaming, Wizard):
         self.withdraw(d["id"])
 
     def brain_computer_safety_started(self, d):
-        if at := d.get("global"):
+        if (at := d.get("global")) and at[0] < OWN_SCREEN:
             self.port.fly(*at)
         self.blocked(d)
 
@@ -776,7 +803,40 @@ class App(Choosing, Teaming, Wizard):
         self.prompts.insert(at, q)
         if self.prompt is None:
             self.next_prompt()
-        self.port.quiet()
+        if not more.get("hushed"):  # else what the task ended with is still being read out
+            self.port.quiet()
+
+    # An app that runs only once is not the user's to open while it is on Colleo's
+    # own screen. It is closed there only when they say so: no answer leaves it.
+    kept_next = False
+
+    def ask_kept(self):
+        if self.own_screen and self.status == "connected":
+            self.port.send({"op": "kept"})
+
+    def on_kept(self, e):
+        asked = any(q and q["id"] == KEPT for q in (self.prompt, *self.prompts))
+        if asked or not e["apps"] or any(t["state"] in ("active", "queued") for t in self.history.tasks):
+            return
+        w, pids = self.words, [a["pid"] for a in e["apps"]]
+        leave, close = w("Leave it open on Colleo's own screen"), w("Close it; what is not saved is gone")
+
+        def answer(label):
+            if label == close:
+                self.port.send({"op": "kept", "close": pids})
+
+        names = ", ".join(a["name"] for a in e["apps"])
+        text = w("Close {0} so that you can use it?", names)  # fmt: skip
+        # To leave it is what Enter does: a key meant for something else closes nothing.
+        self.ask_user("decision", KEPT, text, self.settings["countdown"], options=[leave, close], answer=answer, hushed=True)  # fmt: skip
+
+    def on_gave_back(self, e):
+        for names, text, state in (
+            (e["closed"], "{0} is closed. You can open it yourself now.", "done"),
+            (e["left"], "{0} did not close. Quit Colleo to use it yourself.", "error"),
+        ):
+            if names:
+                self.show_problem(self.words(text, ", ".join(names)), None, state)
 
     def withdraw(self, ident):
         """It was answered elsewhere, or is no longer needed."""
@@ -800,7 +860,7 @@ class App(Choosing, Teaming, Wizard):
             self.keys_since = self.port.now()
             self.focus += 1
             self.set_state("waiting")
-            if self.settings["voiceOn"]:
+            if self.settings["voiceOn"] and not q.get("hushed"):
                 self.port.speak(q["text"])
         elif had:
             self.keys_since = None
@@ -870,7 +930,7 @@ class App(Choosing, Teaming, Wizard):
             return
         if self.settings["dismissOnSubmit"]:
             self.port.focus_back()
-        if self.mode == "background" and self.settings["captureMode"] == "screen":
+        if self.mode == "background" and self.settings["captureMode"] == "screen" and not self.own_screen:
             front = self.port.front_app()
             if not front and self.port.front_unseen():
                 return self.show_problem(UNSEEN)  # never in the app from before instead
@@ -920,7 +980,8 @@ class App(Choosing, Teaming, Wizard):
 
     def act_connect(self, quiet=False):
         """`quiet`: at the app's own start, where having no app to work in yet is no problem."""
-        if quiet and self.mode == "background" and not self.bound and not self.port.front_app():
+        no_app = self.mode == "background" and not self.bound and not self.own_screen
+        if quiet and no_app and not self.port.front_app():
             return
         self.attempt = 0
         self.connect()
@@ -928,7 +989,8 @@ class App(Choosing, Teaming, Wizard):
     def act_open(self):
         if self.expanded and self.port.typing():
             return self.act_collapse()
-        if self.mode == "background" and self.settings["captureMode"] == "screen" and not self.current:
+        follows = self.mode == "background" and self.settings["captureMode"] == "screen" and not self.own_screen
+        if follows and not self.current:
             self.front = self.port.front_app() or self.front  # before the bar takes the keyboard
         self.expanded, self.dialogue = True, False
         self.focus += 1
@@ -971,6 +1033,7 @@ class App(Choosing, Teaming, Wizard):
         self.end_look("Stopped before it finished.")
         for t in self.history.tasks:
             if t["state"] in ("active", "queued"):
+                self.kept_next = True
                 self.stopped_by_user.add(t["run"])
                 t["state"], t["ended"] = "stopped", time.time()
         self.end_live()
@@ -988,6 +1051,9 @@ class App(Choosing, Teaming, Wizard):
         self.told = ("idle", "")  # no job to go back to after a notice
         self.set_state("idle")
         self.answer, self.problem = "Stopped", False
+        if self.kept_next:
+            self.kept_next = False
+            self.ask_kept()
 
     def act_pause(self):
         self.send("task.pause")
@@ -1007,7 +1073,7 @@ class App(Choosing, Teaming, Wizard):
 
     def act_takeover(self):
         """Colleo works with the real mouse and keyboard, where the user can watch."""
-        on = not (self.run_state["takeover"] or self.takeover_wanted)
+        on = not self.run_state["takeover"] and not self.takeover_wanted
         if on and self.mode != "background":
             why = "Drive mode uses your mouse already."
             if self.mode != "drive":
@@ -1211,7 +1277,16 @@ class App(Choosing, Teaming, Wizard):
     # ---- settings
 
     # A session is made with these; the others count at once.
-    SESSION = {"mode", "driveConsent", "confirmRisky", "smartSafety", "captureMode", "privateApp"}
+    SESSION = {
+        "mode",
+        "driveConsent",
+        "confirmRisky",
+        "smartSafety",
+        "captureMode",
+        "privateApp",
+        "backgroundOn",
+        "ownKeyring",
+    }
     BRAIN = {"provider", "model", "speechModel", "voiceSource", "voiceLanguage", "voiceLocal", "paidFallback"}
     # A paired phone may see and change these (PhoneSettings.swift): never
     # what gives away the real pointer, a key, or "do not ask me" (confirmRisky only decides what is listed).

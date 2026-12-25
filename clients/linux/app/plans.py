@@ -12,6 +12,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -31,7 +32,15 @@ INSTALLERS = {
     "codex": "https://chatgpt.com/codex/install.sh",
     "antigravity": "https://antigravity.google/cli/install.sh",
 }
-LOGIN = {"claude": "claude auth login", "codex": "codex login", "antigravity": "agy login"}
+# As the brain runs agy (providers/antigravity.py): its sign-in then goes to a file of its own, where a
+# colleague finds it too. The browser is opened by a script that has the session bus again.
+NO_KEYRING = "unix:path=/dev/null"
+OPENER = Path(__file__).resolve().parent / "open"
+LOGIN = {
+    "claude": "claude auth login",
+    "codex": "codex login",
+    "antigravity": f"""env COLLEO_BUS="${{DBUS_SESSION_BUS_ADDRESS:-}}" DBUS_SESSION_BUS_ADDRESS={NO_KEYRING} PATH={shlex.quote(str(OPENER))}:"$PATH" agy login""",
+}
 PAGES = {"codex": ("auth.openai.com",), "antigravity": ("accounts.google.com", "antigravity.google")}
 SIGN_IN_S = 180
 FINDS = {
@@ -101,10 +110,14 @@ class SignIn:
         self.cli, self.page, self.done, self.limit = cli, page, done, limit
         self.stopped = False
         exe, env = launch
+        env = {**env, **{k: os.environ[k] for k in SHOWS if k in os.environ}}
+        if cli == "antigravity":
+            env.update(COLLEO_BUS=env.get("DBUS_SESSION_BUS_ADDRESS", ""), DBUS_SESSION_BUS_ADDRESS=NO_KEYRING)
+            env["PATH"] = f"{OPENER}:{env['PATH']}"
         self.process = subprocess.Popen(
             [exe, "login"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**env, **{k: os.environ[k] for k in SHOWS if k in os.environ}},
+            env=env,
             cwd=str(Path.home()), start_new_session=True,
         )  # fmt: skip
         threading.Thread(target=self._read, daemon=True).start()
@@ -202,6 +215,9 @@ def setup_script(cli):
     return f"""#!/bin/bash
 # Written by Colleo. It installs {name} with its maker's installer, then opens its own sign-in.
 shopt -s nullglob
+ended() {{ printf %s "$1" > "$0.ended"; }}
+trap 'exit 1' HUP TERM
+trap '[ -e "$0.ended" ] || ended 1' EXIT
 for d in "$HOME/.local/bin" /usr/local/bin "$HOME"/.nvm/versions/node/*/bin; do PATH="$d:$PATH"; done
 wait_here() {{ read -rsn1 -p "Press a key to close this window."; echo; }}
 clear
@@ -217,7 +233,12 @@ if ! command -v {program} >/dev/null 2>&1; then
   exit 1
 fi
 printf '\\nSigning in to {name}. Finish on the page that opens in your browser.\\n\\n'
-{LOGIN[cli]} && printf '\\nDone. You can close this window and go back to Colleo.\\n'
+if {LOGIN[cli]}; then
+  ended 0
+  printf '\\nDone. You can close this window and go back to Colleo.\\n'
+else
+  ended 1
+fi
 wait_here
 """
 
@@ -239,12 +260,22 @@ def open_terminal(path):
     return False
 
 
+def _setup_file(cli, folder):
+    return Path(folder) / f"set-up-{BINARY[cli]}.sh"
+
+
+def set_up_ended(cli, folder):
+    """Whether the terminal is through, with a sign-in or without one."""
+    return Path(f"{_setup_file(cli, folder)}.ended").is_file()
+
+
 def set_up(cli, folder):
     """Opens a terminal on the setup of one tool. "" or why not."""
-    path = Path(folder) / f"set-up-{BINARY[cli]}.sh"
+    path = _setup_file(cli, folder)
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.unlink(missing_ok=True)
+        Path(f"{path}.ended").unlink(missing_ok=True)
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700), "w") as f:
             f.write(setup_script(cli))
     except OSError:

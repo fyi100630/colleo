@@ -575,3 +575,28 @@ def test_everything_windows_loads_does_without_unix():
             if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.attr in only.get(n.value.id, ()):
                 found.append(f"{name}:{n.lineno} {n.value.id}.{n.attr}")
     assert not found
+
+
+def test_background_is_the_macs_and_not_linuxs_own_screen(ui):
+    """Linux has a screen of Colleo's own to work on; on Windows the bound app is all there is."""
+    s = ui.settings
+    assert s["backgroundOn"] == "app" and app.store.CHOICES["backgroundOn"] == ("app",)
+    s.set("mode", "background")
+    assert not ui.app.own_screen and ui.app.greeting()["own_screen"] is False
+    view = ui.settings_state()
+    assert view["ownScreen"] is False and view["shareKept"] is False
+
+
+def test_the_setup_of_a_tool_says_when_it_is_through(tmp_path, monkeypatch):
+    p = app.plans
+    window = SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(app.desktop, "powershell", lambda *_, **__: window)
+    assert p.set_up("antigravity", tmp_path) == ""
+    script = (tmp_path / "set-up-agy.ps1").read_text(encoding="utf-8-sig")
+    assert "agy login" in script and "DBUS" not in script and script.count(".ended") == 2
+    assert not p.set_up_ended("antigravity", tmp_path)
+    (tmp_path / "set-up-agy.ps1.ended").write_text("0")
+    assert p.set_up_ended("antigravity", tmp_path)
+    assert p.set_up("antigravity", tmp_path) == "" and not p.set_up_ended("antigravity", tmp_path)
+    window.poll = lambda: 1  # the user closed it
+    assert p.set_up_ended("antigravity", tmp_path)

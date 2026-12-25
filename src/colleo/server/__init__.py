@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import signal
+import socket
 import struct
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..datadir import own_group
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -37,9 +39,11 @@ def socket_path(port):
         return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
-    if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
+    others = 0o002 if own_group(info.st_gid) else 0o022
+    if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & others:
         # Made earlier under the default umask: others could read it but never
         # write to it, so nothing can have been planted and tightening is safe.
+        # Ubuntu's umask also lets the user's own group write, with nobody else in it.
         directory.chmod(0o700)
         info = directory.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -381,9 +385,23 @@ def _close_browser_on_quit():
         loop.add_signal_handler(signal.SIGTERM, lambda: tasks or tasks.append(loop.create_task(end())))
 
 
+def _sweep(folder: Path) -> None:
+    """Control sockets nobody listens on any more: a brain that is killed leaves its own behind."""
+    if sys.platform == "win32":
+        return  # a file there, not a socket
+    for path in folder.glob("control-*.sock"):
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(0.2)
+            try:
+                s.connect(str(path))
+            except ConnectionRefusedError:
+                path.unlink()
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
+    _sweep(path.parent)
     # No compression: nearly all of it is JPEG, sound and video, already
     # compressed. Zipping them again took as long as making the pictures.
     async with listen(

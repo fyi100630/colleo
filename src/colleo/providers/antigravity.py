@@ -39,6 +39,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -131,6 +132,14 @@ def find_agy(config: Any = None, env: dict[str, str] | None = None, home: Path |
     return None
 
 
+# On Linux agy keeps its sign-in in the keyring, which is on the session bus. A
+# colleague's lock hides that bus, for whoever is on it can run anything. When agy
+# does not reach the keyring it keeps the sign-in in a file of its own in ~/.gemini,
+# as Codex and Claude Code do. So Colleo always runs it that way: what it says about
+# the sign-in is then also true for a colleague.
+NO_KEYRING = "unix:path=/dev/null"
+
+
 def child_env(agy: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """Trimmed environment for `agy`: no API keys, no ambient ANTIGRAVITY_* vars."""
     out = chatgpt.child_env(agy, env=env, home=home)
@@ -139,6 +148,8 @@ def child_env(agy: str, env: dict[str, str] | None = None, home: Path | None = N
         parts = out.get("PATH", "").split(os.pathsep) if out.get("PATH") else []
         if agi_bin not in parts:
             out["PATH"] = os.pathsep.join([agi_bin, *parts])
+    if sys.platform == "linux":
+        out["DBUS_SESSION_BUS_ADDRESS"] = NO_KEYRING
     return out
 
 

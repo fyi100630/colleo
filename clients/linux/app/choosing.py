@@ -20,6 +20,7 @@ class Choosing:
         self.logins = {}  # cli -> the running sign-in
         self.quota, self.quota_busy = None, False
         self.setting_up, self.setup_until, self.setup_problem = None, 0, ""
+        self.setup_looks = 0  # how often to ask again after the terminal is through
         self.lists = {}  # provider -> its models
         if self.settings["provider"] == models.AGY:
             self.settings.set("model", models.named(self.settings["model"]))
@@ -309,7 +310,7 @@ class Choosing:
                 self.port.later(WATCH_S, self.watch_tool)
             self.port.changed()
 
-        self.setting_up, self.setup_until = cli, time.monotonic() + SET_UP_S
+        self.setting_up, self.setup_until, self.setup_looks = cli, time.monotonic() + SET_UP_S, 2
         self.port.work(lambda: plans.set_up(cli, self.port.folder()), opened)
 
     def act_tool_cancel(self):
@@ -322,12 +323,20 @@ class Choosing:
         if time.monotonic() > self.setup_until:
             self.setting_up = None
             return self.port.changed()
+        ended = plans.set_up_ended(cli, self.port.folder())  # asked before the tool is: it may end meanwhile
 
         def looked():
             if self.setting_up != cli:
                 return
             if self.accounts.get(cli) == "signed-in":
                 self.setting_up = None
+                self.port.come_forward()
+            elif ended and self.setup_looks:  # the tool asks its maker, which can take longer than Colleo waits
+                self.setup_looks -= 1
+                self.port.later(WATCH_S, self.watch_tool)
+            elif ended:  # nothing more will come, so no wheel turns for a quarter of an hour
+                self.setting_up = None
+                self.setup_problem = self.words("{0} does not say that it is signed in. Try again.", plans.TOOLS[cli])
                 self.port.come_forward()
             else:
                 self.port.later(WATCH_S, self.watch_tool)

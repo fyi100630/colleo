@@ -22,6 +22,24 @@ SESSION = (
 )  # fmt: skip
 
 
+# The package's leave for the browser's own sandbox (clients/linux/packaging/deb).
+PROFILE = Path("/etc/apparmor.d/colleo-browser")
+
+
+def launch(exe: Path, hidden: bool) -> list[str]:
+    """How the browser is started. Its own script looks in /etc/apparmor.d for
+    a profile with its name and its exact path, does not know Colleo's, and
+    then starts nothing. With Colleo's there, the browser itself is started, as
+    the script would. Its sandbox stays on: without leave from the kernel it
+    ends by itself."""
+    itself = exe.parent.parent / "lib/ardia/ardia"
+    if not (PROFILE.is_file() and itself.is_file()):
+        return [str(exe)]
+    if hidden or not os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "x11":
+        return [str(itself), "--ozone-platform=x11"]
+    return [str(itself), "--ardia-shared-wayland-display", "--ozone-platform=wayland"]
+
+
 def session() -> dict[str, str]:
     return {k: os.environ[k] for k in SESSION if k in os.environ}
 
@@ -119,13 +137,13 @@ def start(exe: str) -> None:
 
 def memory() -> tuple[int, str]:
     """Bytes of memory, and how short of it the computer is: "", "warning" or "critical"."""
-    size, short = 8 << 30, ""
-    with suppress(OSError, ValueError, KeyError):
+    try:
         m = dict(re.findall(r"^(\w+):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
         size = int(m["MemTotal"]) * 1024
         free = int(m["MemAvailable"]) / int(m["MemTotal"])
-        short = "critical" if free < 0.05 else "warning" if free < 0.12 else ""
-    return size, short
+    except (OSError, ValueError, KeyError):
+        return 8 << 30, ""
+    return size, "critical" if free < 0.05 else "warning" if free < 0.12 else ""
 
 
 def power(base: Path = Path("/sys/class/power_supply"), profile: Path = Path("/sys/firmware/acpi/platform_profile")):

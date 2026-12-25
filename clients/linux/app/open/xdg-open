@@ -1,0 +1,9 @@
+#!/bin/sh
+# AGY signs in without the way to the keyring (plans.py). The browser gets it back.
+if [ -n "${COLLEO_BUS:-}" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="$COLLEO_BUS"
+else
+  unset DBUS_SESSION_BUS_ADDRESS
+fi
+unset COLLEO_BUS
+exec /usr/bin/xdg-open "$@"

@@ -30,6 +30,7 @@
 pub mod app;
 pub mod atspi;
 pub mod ax;
+pub mod both;
 pub mod display;
 pub mod hotkeys;
 pub mod input;
@@ -39,6 +40,7 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod remembered;
 pub mod secure;
 pub mod target;
 pub mod typing;
@@ -47,11 +49,20 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+mod kept;
+#[cfg(target_os = "linux")]
+mod keyring;
+#[cfg(target_os = "linux")]
+pub mod own;
+#[cfg(target_os = "linux")]
+mod own_windows;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
 #[cfg(target_os = "linux")]
 pub mod x11;
+#[cfg(target_os = "linux")]
 mod xclip;
 
 use colleo_client_core::backend::Backends;
@@ -227,7 +238,7 @@ pub fn main() -> i32 {
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private, false, false)
+        linux::build(mode, private, None, false, false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -240,7 +251,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 mod linux {
     use super::*;
     use colleo_client_core::app::print;
-    use colleo_client_core::backend::{Accessibility, AxAction, Input};
+    use colleo_client_core::backend::{Accessibility, AxAction, Capture, Input};
     use colleo_client_core::privacy::{AxNode, ProcessProbe};
     use colleo_client_core::protocol::AxElement;
 
@@ -389,7 +400,16 @@ mod linux {
 
     /// The OS side of one app session.
     pub fn app_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client_core::app::Parts, String> {
-        let mut real = build(hello.mode, hello.private.as_deref(), hello.takeover, hello.hands)?;
+        if hello.own_screen {
+            return own_parts(hello);
+        }
+        let mut real = build(
+            hello.mode,
+            hello.private.as_deref(),
+            hello.private_name.as_deref(),
+            hello.takeover,
+            hello.hands,
+        )?;
         let on_x11 = display::detect(&|k| std::env::var(k).ok()) == DisplayServer::X11;
         if on_x11
             && hello.private.is_none()
@@ -422,6 +442,7 @@ mod linux {
             None
         };
         Ok(colleo_client_core::app::Parts {
+            kept: None,
             backends: real.backends,
             target: real.target,
             monitor: user_monitor(monitor),
@@ -432,6 +453,183 @@ mod linux {
             takeover: real.lent,
             hands: Some(real.hands),
         })
+    }
+
+    /// Background on Colleo's own screen (`own`). The way to stop it stays on
+    /// the user's desktop; nothing of that desktop is seen or touched.
+    fn own_parts(hello: &colleo_client_core::app::Hello) -> Result<colleo_client_core::app::Parts, String> {
+        let (monitor, tx) = ChannelMonitor::new();
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor.asked.clone());
+        let stop = match display::detect(&|k| std::env::var(k).ok()) {
+            DisplayServer::X11 => x11::start_monitor(tx),
+            DisplayServer::Wayland => keep_shortcuts(Some(tx)),
+            DisplayServer::None => Err("no graphical session".into()),
+        };
+        let monitor = match stop {
+            Err(_) if hello.stop_key => ChannelMonitor::idle(),
+            Err(why) => return Err(with_cause(require_monitor(hello.mode, None).unwrap_err(), Some(why))),
+            Ok(()) => monitor,
+        };
+        // The first question of the desktop is over; this is the other one.
+        let theirs = their_screen().inspect_err(|why| print(&serde_json::json!({ "event": "log", "text": why })));
+        let place = crate::own::screen(hello.own_keyring)?;
+        let kept_at = place.clone();
+        let there = || x11::X11::at(&place);
+        let open = there()?;
+        let side = both::Side::new(move || open.front_window().is_some());
+        let layout = |x: x11::X11, by: f64| -> ax::Places {
+            Box::new(move |pid, _| {
+                let mut all = x.placed(pid);
+                for p in &mut all {
+                    p.rect[0] += by as i32;
+                }
+                Some(Layout::screen(all))
+            })
+        };
+        let mut own = x11::X11Capture::new(there()?, None)?;
+        own.own = true;
+        own.mask = Some(crate::secure::over(
+            atspi_dbus::DbusSource::at(&place.bus)?,
+            Some(layout(there()?, 0.0)),
+        ));
+        let first = crate::secure::over(atspi_dbus::DbusSource::at(&place.bus)?, None);
+        let mut input = SystemInput::new(x11::XTestInput::new(there()?)?);
+        input.theirs = true; // no user holds a key there, and the input method on their desktop goes on
+        let (front, looks) = (there()?, side.clone());
+        Ok(colleo_client_core::app::Parts {
+            backends: Backends {
+                ax: ax_backend(
+                    Some(atspi_dbus::DbusSource::at(&place.bus)?),
+                    Some(layout(there()?, both::OWN)),
+                ),
+                input: Box::new(both::OwnInput {
+                    input,
+                    side: side.clone(),
+                }),
+                probe: Box::new(ProcProbe),
+                capture: Box::new(both::Both::new(
+                    Box::new(own),
+                    theirs.ok(),
+                    side.clone(),
+                    Box::new(|why| print(&serde_json::json!({ "event": "capture", "problem": why }))),
+                )),
+            },
+            target: None,
+            opener: Some(own_opener(place.clone(), there()?, side, first, monitor.asked.clone())),
+            monitor: user_monitor(monitor),
+            desktop: Some(Box::new(move || {
+                let mut at = colleo_client_core::protocol::Point { x: 0.0, y: 0.0 };
+                if !looks.own.get() {
+                    return (at, None, None); // which app the user is in is not this session's to say
+                }
+                let (px, py) = front.pointer().unwrap_or_default();
+                (at.x, at.y) = (f64::from(px) + both::OWN, f64::from(py));
+                let (binding, name) = front.active(&ProcProbe);
+                (at, binding, name)
+            })),
+            takeover: false,
+            hands: None,
+            kept: Some(Box::new(move |close| {
+                let place = kept_at.clone();
+                // Closing takes seconds, and the session goes on meanwhile.
+                std::thread::spawn(move || print(&crate::kept::answer(&place, &close)));
+            })),
+        })
+    }
+
+    /// How long an app may take to show its window, and to paint it.
+    const OPENS: Duration = Duration::from_secs(12);
+    const AGAIN: Duration = Duration::from_secs(90);
+    const PAINTS: Duration = Duration::from_millis(500);
+
+    /// `open` on Colleo's own screen: it is over when the window is there, as
+    /// what the model does next is meant for it.
+    fn own_opener(
+        place: crate::own::Place,
+        x: x11::X11,
+        side: both::Side,
+        first: crate::secure::Mask,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> colleo_client_core::session::Opener {
+        // Beside what else Colleo keeps, for its owner only.
+        let folder = colleo_client_core::consent::default_path();
+        let folder = folder.map(|p| p.with_file_name("own-screen")).unwrap_or_default();
+        let mut failed: Option<(String, Instant)> = None;
+        Box::new(move |name| {
+            let users = name.trim().eq_ignore_ascii_case(both::USERS);
+            side.look.set(users);
+            if users {
+                return Ok(("screen", None));
+            }
+            let list = crate::launch::menu();
+            let there = crate::launch::app(name).and_then(|app| {
+                let is = |names: &[String]| crate::launch::menu_names(names, &list) == app.names;
+                let all = x.named_windows();
+                all.into_iter().rev().find(|(_, names)| is(names)).map(|(w, _)| w)
+            });
+            if let Some(w) = there {
+                x.activate(w)?;
+                std::thread::sleep(PAINTS);
+                return Ok(("app", None));
+            }
+            // The same once more would only take the same time.
+            let again = |(n, at): &(String, Instant)| n == name && at.elapsed() < AGAIN;
+            if failed.as_ref().is_some_and(again) {
+                return Err(both::TRIED.into());
+            }
+            let before: Vec<_> = x.named_windows().into_iter().map(|(w, _)| w).collect();
+            let opened = crate::launch::open_there(name, &|command| place.dress(command), &folder)?;
+            let start = Instant::now();
+            loop {
+                if x.front_window().is_some_and(|w| !before.contains(&w)) {
+                    break;
+                }
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("bad_command: stopped".into());
+                }
+                if start.elapsed() > OPENS {
+                    failed = Some((name.to_string(), Instant::now()));
+                    return Err(both::NO_WINDOW.into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::thread::sleep(PAINTS);
+            // A new app is slow to say the first time where its password fields are,
+            // and until then there is no picture of it.
+            let pid = x.front().unwrap_or(crate::secure::ACTIVE);
+            while start.elapsed() < OPENS && first.fields(pid, [0.0; 2]).is_err() {}
+            Ok(opened)
+        })
+    }
+
+    /// The user's whole screen, only to look at.
+    fn their_screen() -> Result<Box<dyn Capture>, String> {
+        if display::detect(&|k| std::env::var(k).ok()) == DisplayServer::X11 {
+            let seen = x11::X11::connect()?;
+            let mut capture = x11::X11Capture::new(x11::X11::connect()?, None)?;
+            capture.mask = Some(watched(Some(Box::new(move |pid, _| {
+                Some(Layout::screen(seen.placed(pid)))
+            }))));
+            return Ok(Box::new(capture));
+        }
+        let remembered = crate::remembered::Remembered::choice(None, false);
+        let mut session = portal_dbus::Portal::connect()?.start(false, false, &remembered)?;
+        let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
+        let mask = Some(watched(streamed()));
+        Ok(Box::new(portal_dbus::PortalCapture::new(
+            std::rc::Rc::new(session),
+            frames,
+            None,
+            mask,
+        )))
+    }
+
+    /// Every frame is checked for password fields, so without the bus there is none to send.
+    fn watched(places: Option<ax::Places>) -> crate::secure::Mask {
+        match atspi_dbus::DbusSource::connect() {
+            Ok(src) => crate::secure::over(src, places),
+            Err(_) => crate::secure::Mask::new(|_, _, _| Err(crate::secure::NO_BUS.into())),
+        }
     }
 
     /// Whether the active window belongs to `app`, by what the apps say.
@@ -476,7 +674,14 @@ mod linux {
         ask().unwrap_or(false)
     }
 
-    pub fn build(mode: Mode, private: Option<&str>, lend_pointer: bool, hands: bool) -> Result<Real, String> {
+    /// `called`: the user's name for the app, when `private` is a process.
+    pub fn build(
+        mode: Mode,
+        private: Option<&str>,
+        called: Option<&str>,
+        lend_pointer: bool,
+        hands: bool,
+    ) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -490,11 +695,6 @@ mod linux {
                     .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
             ),
             None => None,
-        };
-        // Every frame is checked for password fields, so without the bus there is none to send.
-        let watched = |places| match atspi_dbus::DbusSource::connect() {
-            Ok(src) => crate::secure::over(src, places),
-            Err(_) => crate::secure::Mask::new(|_, _, _| Err(crate::secure::NO_BUS.into())),
         };
         let menu = private.map(|_| crate::launch::menu()).unwrap_or_default();
         match server {
@@ -560,8 +760,17 @@ mod linux {
                     Err(err) => (None, Some(err)),
                 };
                 let lent = lend_pointer && mode == Mode::Background;
-                let mut session =
-                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive || hands || lent)?;
+                let remote = mode == Mode::Drive || hands || lent;
+                // Not by the process: its number is another one tomorrow.
+                let app = target.map(|t| {
+                    let name = called.or(private).unwrap_or_default();
+                    format!("{name} ({})", crate::proc::identity(t.pid))
+                });
+                let mut session = portal_dbus::Portal::connect()?.start(
+                    target.is_some(),
+                    remote,
+                    &crate::remembered::Remembered::choice(app.as_deref(), remote),
+                )?;
                 if mode == Mode::Drive && !session.may_post {
                     return Err("the desktop did not allow remote interaction".into());
                 }

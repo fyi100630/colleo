@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
@@ -19,6 +20,8 @@ from types import SimpleNamespace
 import pytest
 
 from colleo.config import DEFAULT_KEY_ENVS
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the Ubuntu app runs on Linux")
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "clients/linux/app"
@@ -187,12 +190,27 @@ def test_a_script_never_acts_and_drive_needs_the_users_yes(tmp_path):
 
 
 def test_background_names_one_app_or_does_not_start(tmp_path):
-    a, port = make(tmp_path, provider="OpenAI")
+    a, port = make(tmp_path, provider="OpenAI", backgroundOn="app")
     a.act_ask("write it down")
+    assert port.hello()["own_screen"] is False
     assert port.hello()["private"] == "pid:7" and a.view()["bound"] == "gedit" and port.hello()["takeover"] is False
-    b, nothing = make(tmp_path / "b", Port(front=None), provider="OpenAI")
+    b, nothing = make(tmp_path / "b", Port(front=None), provider="OpenAI", backgroundOn="app")
     b.act_ask("write it down")
     assert not nothing.brains and not nothing.ops and b.problem and not b.wanted
+
+
+def test_background_has_a_screen_of_its_own_and_needs_no_app(tmp_path):
+    a, port = make(tmp_path, Port(front=None), provider="OpenAI", driveConsent=True)
+    port.unseen = True  # what is in front says nothing about itself
+    a.act_ask("write it down")
+    hello = port.hello()
+    assert hello["own_screen"] is True and hello["private"] is None and hello["takeover"] is False and not a.problem
+    a.act_set("privateApp", "gedit")
+    a.act_set("captureMode", "app")  # Private mode: that app and nothing else
+    assert port.hello()["own_screen"] is False and port.hello()["private"] == "gedit"
+    a.act_set("captureMode", "screen")
+    a.act_set("mode", "guide")
+    assert port.hello()["own_screen"] is False
 
 
 def test_no_key_no_brain(tmp_path):
@@ -311,13 +329,13 @@ def test_the_open_shortcut_closes_only_a_bar_that_has_the_keyboard(tmp_path):
 
 
 def test_starting_without_an_app_open_is_no_problem(tmp_path):
-    a, port = make(tmp_path, Port(front=None), provider="OpenAI")
+    a, port = make(tmp_path, Port(front=None), provider="OpenAI", backgroundOn="app")
     a.do({"a": "connect", "quiet": True})
     assert not a.problem and not port.brains
 
 
 def test_a_start_waits_for_the_desktop_to_say_which_app_is_in_front(tmp_path):
-    a, port = make(tmp_path, Port(front=None), provider="OpenAI")
+    a, port = make(tmp_path, Port(front=None), provider="OpenAI", backgroundOn="app")
     port.asking = []
     a.do({"a": "connect"})
     assert not a.problem and not port.brains
@@ -396,7 +414,7 @@ def test_the_real_mouse_is_lent_only_with_the_drive_switch(tmp_path):
 
 def test_an_app_that_says_nothing_about_itself_is_not_taken_for_the_one_before(tmp_path):
     """Chrome that was open before Colleo: the work must not go to the app the user left."""
-    a, port = connected(tmp_path, mode="background")
+    a, port = connected(tmp_path, mode="background", backgroundOn="app")
     port.front, port.unseen = None, True
     sent = len(port.ops)
     a.do({"a": "ask", "text": "press save"})
@@ -504,6 +522,17 @@ def test_the_words_say_computer_and_every_own_sentence_is_whole():
     for english, chinese in own.items():
         assert sorted(re.findall(r"\{\d\}", english)) == sorted(re.findall(r"\{\d\}", chinese)), english
     assert app.words.Words("en")("On this Mac") == "On this computer"
+
+
+def test_every_sentence_of_the_pages_has_its_chinese():
+    """A page looks its words up when it shows them, so a missing one is English among Chinese."""
+    table = app.words.Words("zh-Hant", (ROOT / "src/colleo/lang", APP / "ui/lang")).table()
+    word = r'"((?:[^"\\]|\\.)*)"'
+    shows = re.compile(rf"\b(?:T|btn|line|sect|note|flip|text_|quit)\(\s*{word}(?:\s*,\s*{word})?")
+    found = [m for page in (APP / "ui").glob("*.js") for m in shows.findall(page.read_text(encoding="utf-8"))]
+    said = {json.loads(f'"{s}"') for pair in found for s in pair if re.search("[A-Z][a-z]", s)}
+    put_together = {"fix", "added", "Zoom", "coral", "blue", "green", "violet", "amber", "teal", "pink", "slate"}
+    assert len(said) > 300 and not sorted((said | put_together) - set(table))
 
 
 def test_the_language_is_the_users_then_the_systems():
@@ -651,6 +680,91 @@ def test_nothing_is_drawn_over_a_password_or_while_drawing_is_off():
         drawn("box 600 600 200 40", board=board)
     board.pause(False)
     assert not board.items and heard == [("paused", [], "user"), ("resumed", [], "user")]
+
+
+def test_the_keyring_is_shared_only_when_the_user_says_so(tmp_path):
+    a, port = connected(tmp_path, mode="background")
+    assert port.hello()["own_screen"] is True and port.hello()["own_keyring"] is False, "off at first"
+    a.act_set("ownKeyring", True)
+    a.connect()
+    assert port.hello()["own_keyring"] is True
+    a.act_set("backgroundOn", "app")
+    a.connect()
+    assert port.hello()["own_keyring"] is False, "nothing to share it with"
+    assert "ownKeyring" not in a.ON_PHONE
+
+
+def test_nothing_of_its_own_screen_is_drawn_on_the_users():
+    own = {"region": [app.ink.OWN_SCREEN, 0, 1440, 900], "frame": [1440, 900]}
+    board = app.ink.Board()
+    with pytest.raises(app.ink.Refused, match="draw_own_screen"):
+        drawn('box 1038 664 110 45 "Save"', board=board, **own)
+    drawn('point 700 400 "Here"', board=board, **own)
+    assert not board.items
+
+
+def test_what_a_task_ended_with_stays_until_the_next_one(tmp_path):
+    a, port = connected(tmp_path)
+    board, port.draw = app.ink.Board(), lambda e: board.result(e["result"], 0) if "result" in e else None
+    texts = lambda: [i["text"] for i in board.items]  # noqa: E731
+    brain(a, "task.updated", task_id="1", title="one", state="active")
+    brain(a, "task.updated", task_id="1", title="one", state="done", notes=["Saved it.", "Quit Discord first."])
+    board.expire(10_000)
+    assert texts() == ["Quit Discord first."], "all of it, and it does not fade"
+    brain(a, "task.updated", task_id="2", title="two", state="active")
+    assert not texts()
+    a.handle({"event": "line", "line": 'answer "It is 4."', "cmd_id": "c1"})
+    a.handle({"event": "done", "cmd_id": "c1", "ok": True})
+    brain(a, "task.updated", task_id="2", title="two", state="done", notes=["Answered."])
+    assert not texts(), "the answer has its own card"
+
+
+def test_an_app_left_on_its_own_screen_is_closed_only_when_the_user_says_so(tmp_path):
+    a, port = connected(tmp_path, mode="background")
+    asked = lambda: [o for o in port.ops if o["op"] == "kept"]  # noqa: E731
+    chat = {"event": "kept", "apps": [{"name": "Discord", "pid": 7}]}
+
+    def run(n, end="done"):
+        brain(a, "task.updated", task_id=n, title=n, state="active")
+        assert a.prompt is None, "the next task goes on with it"
+        if end == "esc":
+            a.stopped()
+        brain(a, "task.updated", task_id=n, title=n, state="done" if end == "done" else "stopped", notes=["Read."])
+        assert asked()[-1] == {"op": "kept"}
+
+    run("1")
+    a.handle({"event": "kept", "apps": []})
+    assert a.prompt is None, "nothing there, no question"
+    a.handle(chat)
+    a.handle(chat)
+    assert (
+        "Discord" in a.prompt["text"]
+        and a.prompt["options"][a.highlight - 1] == "Leave it open on Colleo's own screen"
+        and not a.prompts
+    )
+    a.reply(a.prompt["id"], None)  # Esc, or the time is over
+    a.handle(chat)
+    port.time += 5
+    a.reply(a.prompt["id"], 1)
+    assert not any(o.get("close") for o in port.ops)
+    a.handle(chat)
+    run("2", "esc")
+    assert len(asked()) == 2, "once for each task"
+    a.handle(chat)
+    port.time += 5
+    a.reply(a.prompt["id"], 2)
+    assert asked()[-1] == {"op": "kept", "close": [7]}
+    a.handle({"event": "gave_back", "closed": ["Discord"], "left": []})
+    assert a.answer == "Discord is closed. You can open it yourself now." and not a.problem
+    a.handle({"event": "gave_back", "closed": [], "left": ["Discord"]})
+    assert a.problem
+    brain(a, "task.updated", task_id="3", title="3", state="active")
+    a.handle(chat)
+    assert a.prompt is None, "a task that runs is not disturbed"
+    b, other = connected(tmp_path / "b", mode="background", backgroundOn="app")
+    brain(b, "task.updated", task_id="1", title="1", state="active")
+    brain(b, "task.updated", task_id="1", title="1", state="done")
+    assert not [o for o in other.ops if o["op"] == "kept"], "there is no such screen"
 
 
 def test_drawings_move_with_their_window_and_go_with_it():
@@ -845,6 +959,18 @@ def test_no_app_is_asked_for_all_its_actions_at_once():
     """That ends a GTK 3 app on Ubuntu 22.04: at-spi2-atk 2.38 writes a reply that D-Bus aborts on."""
     code = (Path(__file__).parents[1] / "clients/linux/src/atspi_dbus.rs").read_text(encoding="utf-8")
     assert '"NActions"' in code and '"GetActions"' not in code
+
+
+def test_the_end_of_the_session_before_is_not_the_end_of_this_one(tmp_path):
+    """Another model starts another brain, and the client says that the first one is gone."""
+    a, _ = connected(tmp_path, provider="OpenAI")
+    before = a.hello["n"]
+    a.reconnect()
+    assert a.status == "connecting" and a.hello["n"] == before + 1
+    a.handle({"event": "closed", "error": "WebSocket protocol error", "n": before})
+    assert a.status == "connecting" and not a.problem
+    a.handle({"event": "closed", "error": "no brain", "n": before + 1})
+    assert a.status == "unreachable" and a.problem
 
 
 def test_a_task_ends_with_its_session(tmp_path):
@@ -1062,6 +1188,52 @@ def test_a_tool_that_is_set_up_is_watched_until_it_is_signed_in(tmp_path):
     assert a.setting_up is None and a.setup_problem.startswith("Terminal did not open")
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex", "antigravity"])
+def test_a_set_up_that_ended_without_a_sign_in_is_no_longer_waited_for(tmp_path, cli):
+    a, port = make(tmp_path, provider="OpenAI")
+    port.folder = lambda: str(tmp_path)
+    port.found = [""]
+    a.do({"a": "tool", "cli": cli})
+    port.found = [{cli: OUT}]
+    port.timers.pop().fn()
+    assert a.setting_up == cli
+    (tmp_path / f"set-up-{app.plans.BINARY[cli]}.sh.ended").write_text("0")
+    for answer in ("timed-out", OUT):
+        port.found = [{cli: answer}]
+        port.timers.pop().fn()
+        assert a.setting_up == cli
+    port.found = [{cli: OUT}]
+    port.timers.pop().fn()
+    assert a.setting_up is None and "signed in" in a.setup_problem and app.plans.TOOLS[cli] in a.setup_problem
+
+
+def test_the_terminal_says_when_it_is_through_also_when_it_is_closed(tmp_path):
+    p, bin_ = app.plans, tmp_path / ".local/bin"
+    bin_.mkdir(parents=True)
+    path = p._setup_file("antigravity", tmp_path)
+    path.write_text(p.setup_script("antigravity"))
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "TERM": "dumb"}
+    for body, says in (("exit 0\n", "0"), ("exit 3\n", "1")):
+        tool(bin_, "agy", body)
+        Path(f"{path}.ended").unlink(missing_ok=True)
+        subprocess.run(["bash", str(path)], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        assert p.set_up_ended("antigravity", tmp_path) and Path(f"{path}.ended").read_text() == says
+    Path(f"{path}.ended").unlink()
+    here = tmp_path / "signing in"
+    tool(bin_, "agy", f"touch '{here}'; exec sleep 30\n")
+    run = subprocess.Popen(["bash", str(path)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),  # under nohup it is ignored
+    )  # fmt: skip
+    for _ in range(500):
+        if here.exists():
+            break
+        time.sleep(0.02)
+    assert not p.set_up_ended("antigravity", tmp_path)
+    os.killpg(run.pid, signal.SIGHUP)  # the window is closed
+    run.wait(20)
+    assert Path(f"{path}.ended").read_text() == "1"
+
+
 def tool(folder, name, body):
     path = folder / name
     path.write_text("#!/bin/sh\n" + body)
@@ -1089,7 +1261,7 @@ def test_a_sign_in_that_takes_too_long_or_is_cancelled_stops_with_its_children(t
     assert over.wait(10) and ended[0][1] is True
     child = int(mark.read_text())
     for _ in range(50):
-        if not Path(f"/proc/{child}").exists() or ") Z" in Path(f"/proc/{child}/stat").read_text():
+        if gone(child):
             break
         time.sleep(0.05)
     else:
@@ -1109,6 +1281,57 @@ def test_the_accounts_come_from_the_tools_own_words(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-not-for-codex")
     assert app.plans.accounts() == {"codex": IN, "claude": OUT, "antigravity": NONE}
+
+
+def test_agy_signs_in_where_a_colleague_finds_it_and_its_browser_still_opens(tmp_path, monkeypatch):
+    """Without the keyring agy writes a file of its own; the lock hides the session bus, not that file."""
+    p, bin_, bus = app.plans, tmp_path / ".local/bin", "unix:path=/run/user/1/bus"
+    bin_.mkdir(parents=True)
+    says = tmp_path / "says"
+    tool(bin_, "agy", f'echo "$DBUS_SESSION_BUS_ADDRESS $COLLEO_BUS $(command -v xdg-open)" >>{says}\n')
+    wanted = f"unix:path=/dev/null {bus} {p.OPENER}/xdg-open"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert p.accounts()["antigravity"] == IN
+    assert says.read_text().split()[0] == "unix:path=/dev/null"
+    says.unlink()
+    over = threading.Event()
+    p.sign_in("antigravity", None, lambda *_: over.set())
+    assert over.wait(10) and says.read_text().strip() == wanted
+    says.unlink()
+    script = tmp_path / "set-up-agy.sh"
+    script.write_text(p.setup_script("antigravity"))
+    subprocess.run(["bash", str(script)], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    assert says.read_text().strip() == wanted
+    opener = (p.OPENER / "xdg-open").read_text().replace("exec /usr/bin/xdg-open", "echo")
+    out = subprocess.run(["sh", "-c", opener + '\necho "$DBUS_SESSION_BUS_ADDRESS"', "sh", "https://x"], env={"COLLEO_BUS": bus, "DBUS_SESSION_BUS_ADDRESS": "no"}, capture_output=True, text=True)  # fmt: skip
+    assert out.stdout.split() == ["https://x", bus] and os.access(p.OPENER / "xdg-open", os.X_OK)
+
+
+def test_a_tool_in_a_folder_as_ubuntu_makes_it_is_found(tmp_path, monkeypatch):
+    """Ubuntu's umask lets the user's own group write to a new folder, and nobody else is in that group."""
+    import grp
+    import pwd
+
+    chatgpt = app.plans.brain_module("accounts").chatgpt
+    me = SimpleNamespace(pw_name="mia", pw_gid=os.getgid())
+    group = SimpleNamespace(gr_name="mia", gr_mem=[])
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: me)
+    monkeypatch.setattr(grp, "getgrgid", lambda gid: group)
+    monkeypatch.setattr(chatgpt, "_TRUSTED_GIDS", set())
+    folder = tmp_path / ".local/bin"
+    folder.mkdir(parents=True)
+    exe = tool(folder, "agy", "exit 0\n")
+    folder.chmod(0o775)
+    assert chatgpt.trusted_executable(exe) == exe
+    group.gr_mem = ["mia", "theo"]  # another person could replace the program
+    assert chatgpt.trusted_executable(exe) is None
+    group.gr_mem, group.gr_name = [], "staff"
+    assert chatgpt.trusted_executable(exe) is None
+    group.gr_name = "mia"
+    folder.chmod(0o777)
+    assert chatgpt.trusted_executable(exe) is None
 
 
 def test_a_key_goes_only_to_its_own_company_or_the_users_own_address():
@@ -1964,3 +2187,19 @@ def test_the_app_the_user_was_in_before_colleo_is_known_from_the_start(tmp_path,
     argv = ["xvfb-run", "-a", PYTHON, "-I", "-c", FRONT, str(APP), *before]
     out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
     assert "front 7 False 0" in out.stdout, out.stdout[-2000:] + out.stderr[-2000:]
+
+
+@pytest.mark.skipif(not can_start(), reason="needs Xvfb, GTK and WebKitGTK of the system")
+def test_the_browser_of_the_own_screen_knows_an_address_from_words(tmp_path):
+    code = (
+        "import sys; sys.argv=['x']; sys.path.insert(0, %r); import own_browser as b; from pathlib import Path\n"
+        "print(b.address('example.com/a'), b.address('localhost:8000'), b.address('http://x.y'))\n"
+        "print(b.address('cats and dogs'), b.address('cats'))\n"
+        "d = Path(%r); (d / 'a.txt').write_text('1'); print(b.free(d, '../../a.txt').name, b.free(d, 'b.txt').name)"
+    ) % (str(APP), str(tmp_path))
+    r = subprocess.run([PYTHON, "-c", code], capture_output=True, text=True, timeout=30)
+    assert r.stdout.split("\n")[:3] == [
+        "https://example.com/a http://localhost:8000 http://x.y",
+        "https://duckduckgo.com/?q=cats+and+dogs https://duckduckgo.com/?q=cats",
+        "a (1).txt b.txt",
+    ], r.stderr

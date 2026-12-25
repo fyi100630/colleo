@@ -52,6 +52,7 @@ fn rig(h: Value) -> Rig {
         })),
         takeover: true,
         hands: None,
+        kept: None,
     };
     tell(
         &mut brain,
@@ -263,6 +264,9 @@ fn a_mode_the_user_did_not_set_up_does_not_start() {
             .unwrap()
             .contains("Choose the app")
     );
+    assert!(h(json!({"op": "hello", "mode": "background", "own_screen": true})).is_none());
+    assert!(h(json!({"op": "hello", "mode": "drive", "drive_consent": true, "own_screen": true})).is_some());
+    assert!(h(json!({"op": "hello", "mode": "background", "private": "Files", "own_screen": true})).is_some());
     assert_eq!(h(json!({"op": "hello", "mode": "drive", "drive_consent": true})), None);
     assert_eq!(h(json!({"op": "hello", "mode": "guide"})), None);
 }

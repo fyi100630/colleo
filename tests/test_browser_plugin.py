@@ -215,14 +215,20 @@ def test_a_stopped_task_does_nothing():
 
 # --------------------------------------------------------------- the download
 def test_a_changed_download_is_not_installed(tmp_path, monkeypatch):
+    part = install.KIT
+    if sys.platform == "linux":  # there the kit comes with Colleo's package, and only the browser is downloaded
+        part, kit = install.ENGINE, tmp_path / "colleo-browse"
+        kit.write_text("#!/bin/sh\n")
+        kit.chmod(0o755)
+        monkeypatch.setenv("COLLEO_BROWSE_PROGRAM", str(kit))
     if not install.supported():
         pytest.skip("no browser for this computer yet")
     bad = tmp_path / "kit.tar.gz"
     bad.write_bytes(b"something else")
-    monkeypatch.setenv("COLLEO_BROWSER_KIT", str(bad))
-    with pytest.raises(install.InstallError):
-        install.install(root=tmp_path / "b", kit_only=True)
-    assert not install.ready(kit_only=True, root=tmp_path / "b")
+    monkeypatch.setenv(f"COLLEO_BROWSER_{part.upper()}", str(bad))
+    with pytest.raises(install.InstallError, match=f"is not the {part} this Colleo expects"):
+        install.install(root=tmp_path / "b", kit_only=part == install.KIT)
+    assert not install.ready(kit_only=part == install.KIT, root=tmp_path / "b")
     assert browser.chosen(tmp_path / "b") == browser.OFF
 
 
@@ -347,6 +353,7 @@ def test_the_main_model_gets_the_answer_on_its_next_turn():
     assert (cmd.verb, cmd.args) == ("web", {"step": 'fill @e3 "Anna"'})
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the browser needs macOS or Linux")
 def test_a_browser_that_is_busy_is_not_started_again(tmp_path, monkeypatch):
     from colleo.browser import engine
 

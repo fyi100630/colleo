@@ -351,6 +351,7 @@ dependencies = [
  "colleo-client-core",
  "jpeg-encoder",
  "pipewire",
+ "rustix",
  "serde",
  "serde_json",
  "x11rb",

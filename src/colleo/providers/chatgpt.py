@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ..datadir import own_group
 from . import win_trust
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -200,7 +201,7 @@ def ownership_issue() -> str | None:
 
 
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others (or by a group with others in it but wheel/admin)."""
     if ownership_issue():
         return False
     if WINDOWS:
@@ -211,7 +212,7 @@ def _safe_owner(path: Path) -> bool:
         return False
     if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
         return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
+    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS or own_group(st.st_gid)
 
 
 def trusted_executable(path: str | Path) -> str | None:

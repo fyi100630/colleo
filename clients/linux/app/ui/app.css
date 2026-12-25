@@ -289,9 +289,11 @@ input::placeholder { color: var(--hint); opacity: 1; }
 .side + .detail::before { content: ""; position: absolute; left: 0; top: 32px; bottom: 0; width: 1px; background: var(--line); }
 .brand { display: flex; gap: 9px; align-items: center; padding: 38px 16px 18px; }
 .brand img { width: 28px; height: 28px; padding: 1.300px; } .brand span { display: flex; flex-direction: column; gap: 1px; } .brand b { font-size: 14px; --track: -.2px; } .brand small { font-size: 10.5px; color: var(--w-ink2); font-weight: 500; }
-.side nav { display: flex; flex-direction: column; gap: 3px; flex: 1; padding: 0 10px 12px; }
-.side nav button { height: 32px; padding: 0 11px; border-radius: 9px; display: flex; align-items: center; gap: 9px; font-weight: 500; text-align: left; flex: none; }
+/* With "More" open there is one entry more than fits: the rows give way, then the list scrolls. */
+.side nav { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; overflow: hidden auto; padding: 0 10px 12px; } .side .brand, .side .foot { flex: none; }
+.side nav button { height: 32px; padding: 0 11px; border-radius: 9px; display: flex; align-items: center; gap: 9px; font-weight: 500; text-align: left; flex: 0 1 auto; min-height: 26px; }
 .side nav button > i { width: 18px; display: grid; place-items: center; flex: none; } .side nav button > i svg { transition: transform .2s; }
+.side nav button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side nav button.on { background: var(--action); color: var(--action-text); font-weight: 600; }
 .side nav button.rare { color: var(--w-ink2); } .side nav button.rare.open > i svg { transform: rotate(90deg); }
 .side .foot { color: var(--w-ink2); } .side .foot::before { content: ""; display: block; height: 1px; background: var(--line); margin: 0 14px 8px; }
@@ -304,7 +306,7 @@ input::placeholder { color: var(--hint); opacity: 1; }
 .detail > header p { margin: 0; color: var(--w-ink2); }
 .panes { flex: 1; overflow: auto; padding: 18px 26px; display: flex; flex-direction: column; gap: 16px; } .panes > * { flex: none; }
 .panes.tight { gap: 14px; } .panes.wide_ { gap: 18px; }
-.sect > h2 { font-size: 10.5px; font-weight: 600; --track: .6px; text-transform: uppercase; color: var(--w-ink2); margin: 0 0 6.500px 4px; padding-top: .5px; }
+.sect > h2 { font-size: 10.5px; font-weight: 600; --track: .6px; text-transform: uppercase; color: var(--w-ink2); margin: 0 0 6.500px 4px; padding-top: .5px; } .sect > .cardbox + .faint { margin-top: 7px; } .sect > .faint + .faint { margin-top: 4px; }
 .cardbox { background: var(--card); border-radius: 14px; box-shadow: var(--edge); }
 /* Rows: a title, what it does, and a control at the end. */
 .line { display: flex; align-items: center; gap: 12px; padding: 10px 14px; width: 100%; position: relative; text-align: start; }

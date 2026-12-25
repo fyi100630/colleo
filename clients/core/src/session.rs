@@ -38,6 +38,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Background on a screen of Colleo's own (Linux): input there is real
+    /// input, so it is planned and sent as in Drive.
+    pub own_screen: bool,
     /// Set when an app drives this session ([`crate::app`]): what its user
     /// interface can do. None: the headless client.
     pub ui: Option<Ui>,
@@ -109,6 +112,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            own_screen: false,
             ui: None,
         }
     }
@@ -597,6 +601,7 @@ impl<T: Transport> Client<T> {
             return false;
         }
         let front = match self.mode() {
+            _ if self.cfg.own_screen => return false,
             Mode::Drive => self.desktop.as_mut().and_then(|d| d().1),
             _ => None,
         };
@@ -794,10 +799,14 @@ impl<T: Transport> Client<T> {
     /// A picture of the shared app for the live preview: shown on this computer
     /// only, never sent. None while there is nothing to show.
     pub fn peek(&mut self) -> Result<Option<Peek>, String> {
-        if self.stopped || self.guard.tripped().is_some() || self.binding().is_none() {
+        let bound = self.binding().is_some() || self.cfg.own_screen;
+        if self.stopped || self.guard.tripped().is_some() || !bound {
             return Ok(None);
         }
         self.b.capture.refresh();
+        if self.b.capture.users() {
+            return Ok(None); // they look at it themselves
+        }
         let windows = self.b.capture.windows();
         let Ok((display, bounds)) = self.look_at(&windows) else {
             return Ok(None);
@@ -807,9 +816,11 @@ impl<T: Transport> Client<T> {
         };
         let keep = plan.keep.as_deref().unwrap_or_default();
         // The one in front that is a window and not a menu.
-        let Some(at) = keep.iter().rev().find(|w| w[2] >= 120.0 && w[3] >= 90.0) else {
+        let whole = self.cfg.own_screen.then_some(&plan.region);
+        let Some(at) = whole.or_else(|| keep.iter().rev().find(|w| w[2] >= 120.0 && w[3] >= 90.0)) else {
             return Ok(None);
         };
+        let at = *at;
         let frame = self.b.capture.grab(display, &plan)?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             return Ok(None);
@@ -817,7 +828,7 @@ impl<T: Transport> Client<T> {
         Ok(Some(Peek {
             jpeg: frame.jpeg,
             region: plan.region,
-            window: *at,
+            window: at,
             covered: self.b.capture.covered(),
         }))
     }
@@ -874,8 +885,11 @@ impl<T: Transport> Client<T> {
             capabilities.push("drag.path".into());
             // It presses keys and clicks points, which on Linux needs the real pointer.
             let lent = self.cfg.ui.as_ref().is_some_and(|u| u.takeover) && self.cfg.mode == Mode::Background;
-            if self.cfg.mode == Mode::Drive || lent {
+            if self.cfg.mode == Mode::Drive || lent || self.cfg.own_screen {
                 capabilities.push("react".into());
+            }
+            if self.cfg.own_screen {
+                capabilities.push("screen.own".into());
             }
         }
         if let Some(ui) = &self.cfg.ui {
@@ -1429,7 +1443,9 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         let mode = self.mode();
-        safety::check_mode(mode, c.mode, self.cfg.drive_consent || self.takeover, target.is_some())?;
+        // Its own screen holds only what was opened for this work.
+        let bound = target.is_some() || self.cfg.own_screen;
+        safety::check_mode(mode, c.mode, self.cfg.drive_consent || self.takeover, bound)?;
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -1462,6 +1478,7 @@ impl<T: Transport> Client<T> {
         // apps ignore posted ones: a click on a control is a press of it.
         if self.behind_an_app()
             && mode == Mode::Background
+            && !self.cfg.own_screen
             && let Line::Click {
                 x,
                 y,
@@ -1493,7 +1510,7 @@ impl<T: Transport> Client<T> {
             }
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        if mode == Mode::Drive
+        if (mode == Mode::Drive || self.cfg.own_screen)
             && self.behind_an_app()
             && events.iter().any(|e| matches!(e, plan::PlannedEvent::Sleep { .. }))
         {
@@ -1603,7 +1620,7 @@ impl<T: Transport> Client<T> {
         if mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run" }));
         }
-        if mode != Mode::Drive || !self.behind_an_app() {
+        if !(mode == Mode::Drive || self.cfg.own_screen) || !self.behind_an_app() {
             return Err("bad_command: react needs drive mode here".into());
         }
         let windows = self.b.capture.windows();
@@ -1802,6 +1819,10 @@ impl<T: Transport> Client<T> {
         };
         let (kind, opened) = opener(name)?;
         let mut observed = json!({ "via": "workspace", "open": kind });
+        if self.cfg.own_screen {
+            // It is in front there; "app" would tell the model that it stays behind.
+            return Ok(json!({ "via": "workspace" }));
+        }
         if let Some(opened) = opened.filter(|_| self.mode() == Mode::Drive) {
             observed["opened_app"] = json!(opened);
         }
@@ -1861,6 +1882,7 @@ impl<T: Transport> Client<T> {
         // recoverably so the planner can use coordinates or ask for Drive.
         // Dry-run above already planned it without posting anything.
         if self.mode() == Mode::Background
+            && !self.cfg.own_screen
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press)
                     && matches!(current.role.as_str(), "field" | "combobox" | "document")))
@@ -1887,7 +1909,7 @@ impl<T: Transport> Client<T> {
             Err(why) if why == "stale_target" || !by_hand => return Err(why),
             Err(_) if c.ax_only == Some(true) => return Err("ax_focus_failed".into()),
             // Pointer and keys need the whole screen here.
-            Err(why) if self.mode() != Mode::Drive => return Err(why),
+            Err(why) if self.mode() != Mode::Drive && !self.cfg.own_screen => return Err(why),
             Err(_) => self.by_hand(c, target, &current, action)?,
         };
         if let Some(o) = outcome.as_object_mut() {

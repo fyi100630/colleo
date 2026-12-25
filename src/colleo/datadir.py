@@ -63,6 +63,21 @@ def _tree_size(path: Path) -> int:
     return total
 
 
+def own_group(gid: int) -> bool:
+    """A group with nobody in it but this user. Ubuntu and Fedora give everyone
+    one of their own name, and make new folders writable for it, `~/.local/bin` too."""
+    if sys.platform != "linux":
+        return False
+    import grp
+    import pwd
+
+    try:
+        me, group = pwd.getpwuid(os.getuid()), grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return gid == me.pw_gid and group.gr_name == me.pw_name and set(group.gr_mem) <= {me.pw_name}
+
+
 def _privacy(folder: Path) -> tuple[str, str]:
     """("private" | "shared" | "missing", one line of why)."""
     try:

@@ -64,7 +64,7 @@ class Surface {
     card.querySelector("header").replaceChildren(...h("div", h("i." + (["Paused", "Your turn"].includes(s.state) ? "hold" : "ink")), h("b", s.app), h("small", s.in && s.state === "Working" ? T("in {0}", s.in) : T(s.state).toLowerCase()), h("span.gap"),
       button(sym("bubble.left", 11, "medium"), "Nudge / Steer", "Nudge surface", () => this.steer(card.querySelector("form").hidden)),
       s.handsOn ? null : button(sym(s.paused ? "play.fill" : "pause.fill", 10.5, "semibold"), s.paused ? "Resume" : "Pause", s.paused ? "Resume surface" : "Pause surface", () => act(s.paused ? "resume" : "pause"), ".dark"),
-      h("button.hand" + (s.handsOn ? ".on" : ""), { title: T(s.handsOn ? "Colleo goes on from here" : "Pause Colleo and use this window yourself"), "aria-label": T(s.handsOn ? "Hand back to Colleo" : "Take over window"), onclick: () => act("take") }, T(s.handsOn ? "Hand back" : "Take over")),
+      s.own ? null : h("button.hand" + (s.handsOn ? ".on" : ""), { title: T(s.handsOn ? "Colleo goes on from here" : "Pause Colleo and use this window yourself"), "aria-label": T(s.handsOn ? "Hand back to Colleo" : "Take over window"), onclick: () => act("take") }, T(s.handsOn ? "Hand back" : "Take over")),
       this.o.stays ? button(sym(this.folded ? "chevron.down" : "chevron.up", 10, "semibold"), this.folded ? "Expand preview" : "Collapse preview", this.folded ? "Expand PiP preview" : "Collapse PiP preview", () => { this.folded = !this.folded; this.show(this.s); }, ".slim")
         : button(sym("xmark", 10, "semibold"), "Hide for this task", "Hide preview for this task", () => act("hide"), ".slim")).childNodes);
     card.classList.toggle("folded", !!this.folded);

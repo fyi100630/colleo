@@ -48,6 +48,17 @@ pub fn names(pid: u32) -> Vec<String> {
     out
 }
 
+/// What tells the app of a process from every other: its program, and for a
+/// program that runs others (Python, Java) what it was told to run too.
+pub fn identity(pid: u32) -> String {
+    let program = names(pid).pop().unwrap_or_default();
+    if !crate::launch::runs_others(&program) {
+        return program;
+    }
+    let told = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    String::from_utf8_lossy(&told).replace('\0', " ").trim().to_string()
+}
+
 /// File name of an executable path; drops the " (deleted)" suffix /proc adds.
 pub fn exe_name(path: &str) -> Option<String> {
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);

@@ -6,9 +6,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 from colleo.team import lock_linux
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the Ubuntu package is built and used on Linux")
 
 LINUX = Path(__file__).resolve().parents[1] / "clients/linux"
 DEB = LINUX / "packaging/deb"
@@ -59,7 +64,7 @@ def test_the_browser_comes_with_what_controls_it_and_may_make_its_sandbox():
     assert "for profile in colleo-lock colleo-browser" in BUILD
     assert "usr/lib/colleo" in BUILD and "$LIB/browse" in BUILD
     depends = re.search("^Depends: (.*)$", BUILD, re.M)[1]
-    assert "xvfb" in depends and "unzip" in depends
+    assert all(p in depends for p in ("xvfb", "unzip", "git", "curl"))  # Ubuntu comes without the last two
 
 
 def test_the_light_browser_comes_with_its_page_script_and_may_make_its_sandbox():

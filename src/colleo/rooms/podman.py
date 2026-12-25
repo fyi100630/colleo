@@ -57,6 +57,8 @@ def _has_ids(file: Path) -> bool:
 
     who = {str(os.getuid())}
     with contextlib.suppress(KeyError):
+        import pwd  # not on Windows, where this file is read too
+
         who.add(pwd.getpwuid(os.getuid()).pw_name)
     try:
         lines = [line.split(":") for line in file.read_text(encoding="utf-8").splitlines()]

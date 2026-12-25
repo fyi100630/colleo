@@ -43,7 +43,10 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_config_errors.py::test_explicit_config_expands_home": "Path.home() on Windows ignores the HOME the test sets",
     # tests/test_data_dir.py
     "tests/test_data_dir.py::test_brain_still_refuses_a_dir_others_could_write": POSIX_MODES,
+    "tests/test_data_dir.py::test_brain_tightens_a_dir_only_the_users_own_group_could_write": POSIX_MODES,
     "tests/test_data_dir.py::test_brain_tightens_a_dir_others_could_only_read": POSIX_MODES,
+    "tests/test_data_dir.py::test_why_the_folder_is_refused_is_said_and_not_that_the_port_is_taken": POSIX_MODES,
+    "tests/test_data_dir.py::test_a_brain_removes_the_sockets_of_killed_ones": "the control socket is a Unix socket; Windows has a file there",
     "tests/test_data_dir.py::test_task_store_creates_a_private_data_dir": POSIX_MODES,
     # tests/test_elements.py
     "tests/test_elements.py::test_refused_element_text_never_reaches_the_client": TMP_PATH,

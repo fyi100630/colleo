@@ -87,7 +87,8 @@ impl Shortcut {
         u16::from(self.shift) | u16::from(self.ctrl) << 2 | u16::from(self.alt) << 3 | u16::from(self.logo) << 6
     }
 
-    /// The portal's `preferred_trigger` (the XDG shortcuts spec).
+    /// The portal's `preferred_trigger` (the XDG shortcuts spec). It wants the
+    /// name of a key: GNOME binds nothing to a bare `/`, and asks again each time.
     pub fn trigger(&self) -> String {
         let mut out = String::new();
         for (on, name) in [
@@ -100,8 +101,61 @@ impl Shortcut {
                 out.push_str(name);
             }
         }
-        out + &self.key
+        out + &key_name(&self.key)
     }
+}
+
+/// The X name of a key: a sign has one, and capitals count in the rest.
+fn key_name(key: &str) -> String {
+    let name = match key {
+        "`" => "grave",
+        "~" => "asciitilde",
+        "!" => "exclam",
+        "@" => "at",
+        "#" => "numbersign",
+        "$" => "dollar",
+        "%" => "percent",
+        "^" => "asciicircum",
+        "&" => "ampersand",
+        "*" => "asterisk",
+        "(" => "parenleft",
+        ")" => "parenright",
+        "-" => "minus",
+        "_" => "underscore",
+        "=" => "equal",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "{" => "braceleft",
+        "}" => "braceright",
+        "\\" => "backslash",
+        "|" => "bar",
+        ";" => "semicolon",
+        ":" => "colon",
+        "'" => "apostrophe",
+        "\"" => "quotedbl",
+        "," => "comma",
+        "." => "period",
+        "<" => "less",
+        ">" => "greater",
+        "/" => "slash",
+        "?" => "question",
+        "tab" => "Tab",
+        "return" | "enter" => "Return",
+        "delete" | "backspace" => "BackSpace",
+        "forwarddelete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        _ if key.len() > 1 && key.starts_with('f') => return key.to_ascii_uppercase(),
+        _ => key,
+    };
+    name.into()
 }
 
 /// Which shortcuts to bind, by id.
@@ -133,6 +187,11 @@ mod tests {
         let open = Shortcut::parse("super+shift+space").unwrap();
         assert_eq!((open.mask(), open.trigger().as_str()), (65, "SHIFT+LOGO+space"));
         assert_eq!(Shortcut::parse("f9").unwrap().mask(), 0);
+        let sign = |s| Shortcut::parse(s).unwrap().trigger();
+        assert_eq!(
+            (sign("ctrl+alt+/"), sign("ctrl+shift+`")),
+            ("CTRL+ALT+slash".into(), "CTRL+SHIFT+grave".into())
+        );
         for bad in [
             "f",
             "f13",

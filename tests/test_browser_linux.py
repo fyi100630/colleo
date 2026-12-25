@@ -87,6 +87,22 @@ def test_a_hidden_browser_never_gets_the_users_screen(kit, tmp_path, monkeypatch
         e._stop()
 
 
+def test_the_browser_itself_is_started_where_colleo_has_leave_for_its_sandbox(tmp_path, monkeypatch):
+    exe, itself = tmp_path / "ardia/bin/ardia", tmp_path / "ardia/lib/ardia/ardia"
+    itself.parent.mkdir(parents=True)
+    itself.touch()
+    monkeypatch.setattr(linux, "PROFILE", tmp_path / "profile")
+    assert linux.launch(exe, True) == [str(exe)], "no leave: the script says what is missing"
+    linux.PROFILE.touch()
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    assert linux.launch(exe, True) == [str(itself), "--ozone-platform=x11"], "never the user's screen"
+    assert linux.launch(exe, False)[-1] == "--ozone-platform=wayland"
+    monkeypatch.delenv("WAYLAND_DISPLAY")
+    assert linux.launch(exe, False) == [str(itself), "--ozone-platform=x11"]
+    assert not any("no-sandbox" in a for hidden in (True, False) for a in linux.launch(exe, hidden))
+
+
 def test_the_battery_and_the_memory_are_read(tmp_path):
     for name, kind, status, percent in (("AC", "Mains", "", 0), ("BAT0", "Battery", "Discharging", 15)):
         d = tmp_path / name

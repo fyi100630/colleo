@@ -301,6 +301,26 @@ fn on_linux_a_background_click_presses_the_control_it_was_aimed_at() {
 }
 
 #[test]
+fn background_on_a_screen_of_its_own_sends_real_input_and_needs_no_app() {
+    let (mut c, mut brain, h) = session(Mode::Background, false);
+    c.cfg.platform = Some("linux".into());
+    c.cfg.own_screen = true;
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 100 100", "frame_seq": 1},
+            {"cmd_id": "c2", "line": "press ctrl+s", "frame_seq": 1}
+        ]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == true), "{r:?}");
+    assert!(h.posted.borrow().iter().any(|(m, _)| *m == Mode::Background));
+}
+
+#[test]
 fn background_refuses_focus_stealing_element_lines_and_says_why() {
     // #747: in Background mode a focus line, or a press on a text field (which
     // focuses it), would pull the target to the front. The client refuses it

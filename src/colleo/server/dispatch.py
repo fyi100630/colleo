@@ -520,8 +520,21 @@ class WireSink(Executor):
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
 RECOVERY_HINTS = {
+    "users_screen": "that picture is the user's screen, which Background only looks at, or no app is open on your own "
+    'screen yet. Write open "App name" first and work in the app that opens.',
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
+    "runs_only_once": "the user has that app open on their own screen, and it can run only once, so it can not open on "
+    "yours. Do not write open for it again. Tell the user in one `say` line, in their language, to quit it completely "
+    "(also from its icon at the top) and ask again, or to switch to Drive mode, where you can use the one that is "
+    "open; then write done.",
+    "opened_before": "it was started a moment ago and showed no window, and once more changes nothing. Use another "
+    "way, or tell the user in one `say` line that it does not open there, and write done.",
+    "users_screen_only": "that app is a snap package, which runs only on the user's screen, so it can not open on "
+    "yours. Use `web` lines for web pages when you have them, or another app; else say that Drive mode can do it.",
+    "no_window_yet": "that was started, but it has shown no window on your screen yet. Look at the screenshot: go on "
+    "when it is there, and never type before. An app that runs only once, such as a chat app, stays on the user's "
+    "screen when it is open there: then use another way, or say so.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "

@@ -78,7 +78,7 @@ function teamSetup(st, tools, redo) {
         h("div.fields",
           field("Name", "name", "For example Mia", "One word. You use it to talk to this colleague."),
           field("Good at", "role", "For example design and front end", "Colleo uses this to decide who does what."),
-          row("Colour", h("div.dots8", Object.keys(TINTS).map((n) => h("button" + (c.color === n ? ".on" : ""), { "aria-label": T("Colour: {0}", n), title: T("Gives this colleague the colour {0}", n), "aria-pressed": String(c.color === n), style: { background: TINTS[n] }, onclick: () => put({ color: n }) })))),
+          row("Colour", h("div.dots8", Object.keys(TINTS).map((n) => h("button" + (c.color === n ? ".on" : ""), { "aria-label": T("Colour: {0}", T(n)), title: T("Gives this colleague the colour {0}", n), "aria-pressed": String(c.color === n), style: { background: TINTS[n] }, onclick: () => put({ color: n }) })))),
           row("Works with", pills(T("Works with"), ENGINES.filter(([e]) => st.ready.includes(e)), c.engine, (e) => put({ engine: e, model: "" })),
             h("small", T("Reads the project folder and sends what the work needs to {0}, through your own account.", COMPANIES[c.engine] || T("its maker")))),
           ...(teamModels(c.engine).length ? [row("Model", menuOf([["", T("Chosen by {0}", engineName(c.engine))], ...teamModels(c.engine).map((m) => [m.id, m.title])], c.model || "", (m) => put({ model: m })))] : []),

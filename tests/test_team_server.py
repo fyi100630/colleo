@@ -21,6 +21,12 @@ from test_server import ack, send
 from test_team_office import Script
 
 pytestmark = pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="colleagues need macOS or Linux")
+WHY = ""
+if sys.platform == "linux":
+    from colleo.team import lock_linux
+
+    WHY = lock_linux.missing()  # no bubblewrap here, or it may not start
+proves = pytest.mark.skipif(bool(WHY), reason=WHY)  # finished work is tried inside the lock
 TEAM = [*CAPS, "plan", "team"]
 
 
@@ -187,6 +193,7 @@ async def propose(w, c, text="add card payments to the website"):
     return await c.wait("plan.updated", state="review")
 
 
+@proves
 def test_project_work_goes_from_the_request_to_the_merge(world):
     w = world()
 
@@ -261,6 +268,7 @@ def test_a_wrong_token_gets_nothing(world):
     go(run())
 
 
+@proves
 def test_meeting_and_walkie_talkie(world):
     w = world(minutes={"decisions": [{"who": "Mia", "text": "Euros first"}], "open": ["Phones?"]})
     heard = []
@@ -428,6 +436,7 @@ def step(who, title="Page", key="s1"):
     return st.TeamStep(key, title, who.id)
 
 
+@proves
 def test_two_projects_run_at_once_with_their_own_people_and_talk(world):
     w, go_on = world(), asyncio.Event()
     where = []
@@ -480,6 +489,7 @@ def test_two_projects_run_at_once_with_their_own_people_and_talk(world):
     go(run())
 
 
+@proves
 def test_more_work_joins_a_running_project_and_a_finished_one_starts_a_new_round(world):
     w, hold = world(), asyncio.Event()
 
@@ -682,6 +692,7 @@ def test_a_colleague_is_asked_for_another_model_from_anywhere(world):
     go(run())
 
 
+@proves
 def test_a_merge_needs_more_than_the_command_and_a_meeting_works_after_it(world):
     w = world()
 

@@ -91,6 +91,10 @@ fn yes() -> bool {
 /// How the user set the app up: the first operation of a session.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Hello {
+    /// The interface's number for this session, given back in `closed`: the end
+    /// of the one before can still be on its way when the next begins.
+    #[serde(default)]
+    pub n: u64,
     #[serde(default = "default_brain")]
     pub brain: String,
     pub mode: Mode,
@@ -131,6 +135,13 @@ pub struct Hello {
     /// The virtual colleague this session works for, beside the user's own.
     #[serde(default)]
     pub colleague: Option<String>,
+    /// Background on a screen of Colleo's own, where nothing of the user's is
+    /// and the pointer and the keyboard are real ones (Linux).
+    #[serde(default)]
+    pub own_screen: bool,
+    /// The apps on that screen may use the user's unlocked keyring. The user's choice, off at first.
+    #[serde(default)]
+    pub own_keyring: bool,
 }
 
 fn default_brain() -> String {
@@ -162,7 +173,10 @@ impl Hello {
             Mode::Drive if !self.drive_consent => {
                 Some("Drive uses your real mouse and keyboard, so turn it on in Settings first.")
             }
-            Mode::Background if self.private.is_none() => {
+            _ if self.own_screen && (self.mode != Mode::Background || self.private.is_some()) => {
+                Some("Colleo's own screen is for Background, with every app that is opened there.")
+            }
+            Mode::Background if self.private.is_none() && !self.own_screen => {
                 Some("Background works inside one app. Choose the app first.")
             }
             _ => None,
@@ -235,8 +249,17 @@ pub enum Op {
         #[serde(default)]
         large: bool,
     },
+    /// Which apps are left on Colleo's own screen that the user can not open
+    /// meanwhile; with `close`, end those of them, which the user agreed to.
+    Kept {
+        #[serde(default)]
+        close: Vec<u32>,
+    },
     Quit,
 }
+
+/// Answers [`Op::Kept`] with an event of its own.
+pub type Kept = Box<dyn FnMut(Vec<u32>)>;
 
 /// The OS side of one app session.
 pub struct Parts {
@@ -249,6 +272,8 @@ pub struct Parts {
     pub takeover: bool,
     /// System input for the user's own paired phone.
     pub hands: Option<LendHands>,
+    /// Colleo's own screen, with what is left open there.
+    pub kept: Option<Kept>,
 }
 
 static HIDDEN: std::sync::Mutex<Vec<[f64; 4]>> = std::sync::Mutex::new(Vec::new());
@@ -316,7 +341,7 @@ fn serve(client_name: &str, build: Build, ops: Ops, emit: Emit) {
         match open(client_name, build, &hello, &ops, &emit) {
             Ok(End::Quit) => return,
             Ok(End::Again(h)) => next = Some(*h),
-            Err(why) => emit(json!({ "event": "closed", "error": why })),
+            Err(why) => emit(json!({ "event": "closed", "error": why, "n": hello.n })),
         }
     }
 }
@@ -331,6 +356,7 @@ fn nothing() -> Parts {
         hands: None,
         desktop: None,
         takeover: false,
+        kept: None,
     }
 }
 
@@ -376,6 +402,7 @@ fn session<T: Transport>(
     cfg.mode = hello.mode;
     cfg.drive_consent = hello.drive_consent;
     cfg.confirm = ConfirmPolicy::Ask;
+    cfg.own_screen = hello.own_screen;
     cfg.ui = Some(Ui {
         capabilities: hello
             .capabilities
@@ -397,6 +424,7 @@ fn session<T: Transport>(
     }
     let mut c = Client::new(cfg, transport, parts.backends);
     c.set_user_monitor(parts.monitor);
+    let kept = parts.kept;
     if let Some(h) = parts.hands {
         c.set_hands(h);
     }
@@ -452,7 +480,7 @@ fn session<T: Transport>(
         "target_pid": c.binding().map(|b| b.pid),
         "takeover": c.cfg.ui.as_ref().is_some_and(|u| u.takeover) && hello.mode == Mode::Background,
     }));
-    run(&mut c, ops, emit)
+    run(&mut c, ops, emit, kept)
 }
 
 /// The loop's own state.
@@ -473,9 +501,10 @@ struct Loop {
     next_state: Instant,
     /// The last capture problem, said once.
     problem: Option<String>,
+    kept: Option<Kept>,
 }
 
-fn run<T: Transport>(c: &mut Client<T>, ops: &Ops, emit: &Emit) -> Result<End, String> {
+fn run<T: Transport>(c: &mut Client<T>, ops: &Ops, emit: &Emit, kept: Option<Kept>) -> Result<End, String> {
     let now = Instant::now();
     let mut l = Loop {
         busy: false,
@@ -489,6 +518,7 @@ fn run<T: Transport>(c: &mut Client<T>, ops: &Ops, emit: &Emit) -> Result<End, S
         next_frame: now,
         next_state: now,
         problem: None,
+        kept,
     };
     loop {
         loop {
@@ -625,9 +655,16 @@ impl Loop {
             Op::Drawn { cmd_id, error } => c.drawn(cmd_id, error)?,
             Op::Follow { cmds } => c.follow(cmds),
             Op::StopHands => c.stop_hands("Stopped on your Mac.")?,
+            // Places of the user's screens, which are none of its own.
+            Op::Screens { .. } if c.cfg.own_screen => {}
             Op::Screens { reserved } => c.set_reserved(reserved),
             Op::Front { on } => c.set_colleague_on_screen(on),
             Op::Watch { on } => self.watch = on,
+            Op::Kept { close } => {
+                if let Some(kept) = &mut self.kept {
+                    kept(close);
+                }
+            }
             Op::Preview { on, large } => self.preview = on.then_some(if large { PEEK_LARGE } else { PEEK_EVERY }),
         }
         Ok(None)

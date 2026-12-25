@@ -80,10 +80,11 @@ const onPlan = () => ["chatgpt", "antigravity", "colleo"].includes(provider().ve
 function general() {
   const v = S.values;
   return [
-    card(h("div.line.brainline", mini(28, "cursor", { connected: "var(--ok)", unreachable: "var(--cutaway)" }[S.status]), h("span.what", h("b", `${v.provider} · ${v.model}`), h("small.short", T(STATUS[S.status]) + (S.note ? ` — ${S.note}` : ""))),
+    card(h("div.line.brainline", mini(28, "cursor", { connected: "var(--ok)", unreachable: "var(--cutaway)" }[S.status]), h("span.what", h("b", [T(v.provider), v.model].filter(Boolean).join(" · ")), h("small.short", T(STATUS[S.status]) + (S.note ? ` — ${S.note}` : ""))),
       h("span.val", btn("Change…", () => { own.pane = "models"; again(); })))),
     sect("Control", card(
       line("Input mode", null, segs(MODES, v.mode, (m) => set("mode", m), null, MODE_NOTES, ".tray")),
+      S.ownScreen && v.mode === "background" && v.captureMode === "screen" ? line("Background works", T(v.backgroundOn === "own" ? "It sees your screen and opens apps on one of its own, with a pointer and keyboard of its own. What is not saved there is gone when Colleo quits." : "It sees and uses only the app you are in, and there only the buttons and fields the app tells about: no keys, no scrolling, no dragging."), pills("Background works", [["own", "On its own screen"], ["app", "In your app"]], v.backgroundOn, (x) => set("backgroundOn", x))) : null,
       h("div.line.speed", h("span.what", T("Speed")), h("span.val", h("small", T("Careful")), h("span.notched", h("input", { type: "range", min: "0", max: "1", step: "0.5", value: String(v.speed), "aria-label": T("Speed"), style: { "--at": v.speed }, oninput: (e) => e.target.style.setProperty("--at", e.target.value), onchange: (e) => set("speed", Number(e.target.value)) }), [0, .5, 1].map((x, i) => i !== v.speed * 2 && h("i", { style: { left: `${9 + 100 * x}px` } }))), h("small", T("Fast")))),
       flip("Open Colleo at login", null, S.login, (on) => post("login", { on })),
       line("Language", null, menu([["", T("Same as this Mac")], ...S.languages], v.language, (c) => set("language", c), 0, { label: "Language" })))),
@@ -382,6 +383,8 @@ function safety() {
       sect("Screen sharing & memory", card(
         line("Share", null, pills("Share", [["screen", "Whole screen"], ["app", "One app"]], v.captureMode, (x) => set("captureMode", x))),
         v.captureMode === "app" ? line("App", null, menu([["", T("Pick an app")], ...[...new Set([v.privateApp, ...S.apps])].filter(Boolean).map((a) => [a, a])], v.privateApp, (a) => set("privateApp", a), 190, { label: "App" })) : null,
+        S.shareKept ? h("div.line", h("span.what", T("Your desktop remembers what you share")), btn("Choose again", () => post("share_again"))) : null,
+        S.ownScreen && v.backgroundOn === "own" ? toggle("Share my keyring with Colleo's own screen", "Apps that Colleo opens on its own screen can then use the sign-ins and passwords in your keyring, and ask for no password there. Off, they get none of them. Changing it closes what is open on that screen.", "ownKeyring") : null,
         toggle("Remember recent tasks", null, "memory"),
         S.memory.tasks.length || S.memory.preferences.length ? h("div.line", h("span.what", T("{0} saved tasks", S.memory.tasks.length)), btn("Clear", () => post("forget"))) : null))),
   ];
@@ -401,7 +404,7 @@ function colleagues() {
     c ? card(
       line("Name", null, field("name-" + c.id, c.name, "Name", (v) => { delete own["name-" + c.id]; if (v.trim()) save({ name: v.trim() }); })),
       line("Good at", null, field("role-" + c.id, c.role || "", "For example design and front end", (v) => { delete own["role-" + c.id]; save({ role: v }); })),
-      line("Colour", null, h("span.dots18", Object.keys(TINTS).map((n) => h("button" + (c.color === n ? ".on" : ""), { "aria-label": n, "aria-pressed": String(c.color === n), style: { background: TINTS[n] }, onclick: () => save({ color: n }) })))),
+      line("Colour", null, h("span.dots18", Object.keys(TINTS).map((n) => h("button" + (c.color === n ? ".on" : ""), { "aria-label": T(n), "aria-pressed": String(c.color === n), style: { background: TINTS[n] }, onclick: () => save({ color: n }) })))),
       h("div.worksbox", line("Works with", null, engineOf("works-" + c.id, c)),
         tiny("{0} reads the project folder and sends what the work needs to {1}, through your own account.", c.name, { claude: "Anthropic", agy: "Google", codex: "OpenAI" }[c.engine] || T("its maker"))),
       line("When that plan is used up", null, spare("goes-" + c.id, c)),
@@ -553,7 +556,7 @@ const PANE = { general, models: modelsPane, voice: voicePane, safety, colleagues
 
 function settings(s) {
   const pane = keep("pane", s.pane === "model" ? "models" : s.pane || "general"), rare = PANES.findIndex(([p]) => p === pane) >= RARE || own.rare;
-  const row = ([id, title]) => h("button" + (id === pane ? ".on" : ""), { "aria-current": id === pane ? "page" : null, onclick: () => { own.pane = id; post("pane", { id }); again(); } }, h("i", sym(ICONS[id], 13, id === pane ? "semibold" : "medium")), T(title));
+  const row = ([id, title]) => h("button" + (id === pane ? ".on" : ""), { "aria-current": id === pane ? "page" : null, onclick: () => { own.pane = id; post("pane", { id }); again(); } }, h("i", sym(ICONS[id], 13, id === pane ? "semibold" : "medium")), h("span", { title: T(title) }, T(title)));
   const [, title, sub] = PANES.find(([p]) => p === pane);
   return [
     h("div.side", h("div.brand", h("img", { src: "colleo://ui/icon.svg", alt: "" }), h("span", h("b", "Colleo"), h("small", T(STATUS[s.status])))),

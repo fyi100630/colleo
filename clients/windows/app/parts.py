@@ -23,6 +23,7 @@ import computer  # noqa: E402
 import desktop  # noqa: E402
 import models  # noqa: E402
 import plans  # noqa: E402
+import store  # noqa: E402
 import win32  # noqa: E402
 import words  # noqa: E402
 
@@ -139,26 +140,43 @@ if (-not (Find-Tool)) {{
 }}
 if (-not (Find-Tool)) {{
   Write-Host "`n{name} could not be installed. Check your internet connection, then press Set up in Colleo again."
+  Set-Content -LiteralPath "$PSCommandPath.ended" -Value 1
   [void](Read-Host 'Press Enter to close this window')
   exit 1
 }}
 Write-Host "`nSigning in to {name}. Finish on the page that opens in your browser.`n"
 {plans.LOGIN[cli]}
-if ($LASTEXITCODE -eq 0) {{ Write-Host "`nDone. You can close this window and go back to Colleo." }}
+$ok = $LASTEXITCODE -eq 0
+Set-Content -LiteralPath "$PSCommandPath.ended" -Value $LASTEXITCODE
+if ($ok) {{ Write-Host "`nDone. You can close this window and go back to Colleo." }}
 [void](Read-Host 'Press Enter to close this window')
 """
 
 
+def _setup_file(cli, folder):
+    return Path(folder) / f"set-up-{plans.BINARY[cli]}.ps1"
+
+
+_setups = {}  # tool -> the window its setup runs in
+
+
+def set_up_ended(cli, folder):
+    """Whether the window is through, with a sign-in or without one, or was closed."""
+    window = _setups.get(cli)
+    return Path(f"{_setup_file(cli, folder)}.ended").is_file() or (window is not None and window.poll() is not None)
+
+
 def set_up(cli, folder):
     """Opens a window on the setup of one tool. "" or why not."""
-    path = Path(folder) / f"set-up-{plans.BINARY[cli]}.ps1"
+    path = _setup_file(cli, folder)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        Path(f"{path}.ended").unlink(missing_ok=True)
         path.write_text(setup_script(cli), encoding="utf-8-sig")  # PowerShell 5 reads others in the old code page
     except OSError:
         return "Colleo could not write the setup file. Check that your disk has free space."
     try:
-        desktop.powershell(path, window=True)
+        _setups[cli] = desktop.powershell(path, window=True)
     except OSError:
         return "Terminal did not open. Open it once yourself, then try again."
     return ""
@@ -173,7 +191,11 @@ models.suggested_speech = lambda: "whisper:small" if models.memory() < 15 << 30 
 
 os.environ.setdefault("COLLEO_WEBKIT", os.environ.get("COLLEO_APP_EXE") or "")  # Colleo Browser is the same program
 
-plans.SignIn, plans.setup_script, plans.set_up = SignIn, setup_script, set_up
+# Only Linux has a screen of Colleo's own to work on. Here Background is what it is on the Mac.
+store.DEFAULTS["backgroundOn"], store.CHOICES["backgroundOn"] = "app", ("app",)
+
+plans.LOGIN = {"claude": "claude auth login", "codex": "codex login", "antigravity": "agy login"}
+plans.SignIn, plans.setup_script, plans.set_up, plans.set_up_ended = SignIn, setup_script, set_up, set_up_ended
 
 
 # ---- sound, which the shell plays and records (shell/sound.js)
