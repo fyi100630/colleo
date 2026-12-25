@@ -3,6 +3,7 @@ Whether it holds is tried by the client itself (lock-probe) on the computer it
 runs on; `test_the_lock_holds_here` does that on Windows."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -34,14 +35,16 @@ def plan(home, tmp_path, **more):
 
 def test_a_colleague_writes_in_its_copy_and_not_what_steers_later_runs(home, tmp_path):
     p = plan(home, tmp_path)
-    assert {str(tmp_path / "copy"), str(tmp_path / "tmp"), str(home / ".claude"), str(home / ".claude.json")} <= set(
-        p["write"]
-    )
+    assert {str(tmp_path / "copy"), str(tmp_path / "tmp"), str(home / ".claude.json")} <= set(p["write"])
+    assert {str(home / ".claude" / n) for n in ("projects", "todos", "shell-snapshots")} <= set(p["write"])
     assert str(home) not in p["write"] and str(home / ".codex") not in p["write"]  # not there, so not made
-    # Missing ones are made first, so that a colleague cannot make them.
-    assert str(home / ".claude/settings.json") in p["keep"] and (home / ".claude/settings.json").read_text() == "{}\n"
-    assert str(home / ".claude/hooks") in p["keep"] and (home / ".gemini/antigravity-cli/settings.json").is_file()
-    assert not any(".codex" in x for x in p["keep"])
+    # A missing one cannot be made: the folder it would lie in takes nothing new. So nothing is made up here.
+    assert str(home / ".claude") in p["still"] and not (home / ".claude/settings.json").exists()
+    (home / ".claude/settings.json").write_text("{}")
+    (home / ".claude/hooks").mkdir()
+    again = plan(home, tmp_path)
+    assert {str(home / ".claude/settings.json"), str(home / ".claude/hooks")} <= set(again["keep"])
+    assert not any(".codex" in x for x in (*p["keep"], *p["still"]))
     assert {str(home / ".ssh"), str(home / ".colleo"), str(home / "AppData/Roaming/Colleo")} <= set(p["secret"])
     assert "chore" not in p and p["read"] == [str(tmp_path / "sock")]
 
@@ -53,6 +56,32 @@ def test_a_chore_starts_only_the_agent_and_colleos_python(home, tmp_path):
     p = plan(home, tmp_path, tools=str(exe))
     assert p["chore"] and p["programs"][0] == str(exe) and len(p["programs"]) == 3
     assert str(exe) in p["read"] and str(tmp_path / "sock") in p["read"]
+
+
+def test_nothing_that_steers_lies_in_a_folder_that_may_be_written(home, tmp_path):
+    """Who may write in a folder may on Windows delete and move what is in it: so a colleague could
+    throw the user's settings away, though the file itself was closed."""
+    for name in ("settings.json", "agents/a.md", "local/claude.exe", "hook.PS1", "history.jsonl", "ide/x.lock"):
+        (home / ".claude" / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / ".claude" / name).touch()
+    (home / ".gemini/antigravity-cli").mkdir()
+    p = plan(home, tmp_path)
+    write, shut = [Path(x) for x in p["write"]], [Path(x) for x in (*p["keep"], *p["still"])]
+    assert shut and not [(s, w) for s in shut for w in write if s == w or s.is_relative_to(w)]
+    # Each folder that holds one is shut itself, up to the tool's own.
+    assert all(x.parent in shut or x.parent == home for x in shut)
+    claude = home / ".claude"
+    assert {claude, home / ".gemini", home / ".gemini/antigravity-cli"} <= set(map(Path, p["still"]))
+    # What is loaded or run later is closed though no list names it; what the tool writes down is open.
+    assert {claude / "local", claude / "hook.PS1"} <= set(shut) and claude / "agents" in shut
+    assert {claude / "history.jsonl", claude / "ide"} <= set(write)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making links needs a right there")
+def test_a_link_among_the_tools_folders_is_not_opened(home, tmp_path):
+    (tmp_path / "far").mkdir()
+    (home / ".claude/notes").symlink_to(tmp_path / "far")
+    assert not any("far" in x or "notes" in x for x in plan(home, tmp_path)["write"])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="making links needs a right there")
@@ -80,17 +109,22 @@ def test_nobody_starts_when_the_lock_does_not_hold(client, tmp_path, monkeypatch
     tried = []
 
     def run(argv, **_):
-        if argv[1] == "lock-state":
+        asked = json.loads(argv[2])
+        assert asked["secret"] == [str(tmp_path / ".colleo")] and argv[3] == "--"
+        if argv[5] == "lock-state":
             return subprocess.CompletedProcess(argv, 0, "work\n  O:SYD:(A;;FA;;;SY)\n", "")
-        about = json.loads(argv[2])
-        tried.append(about)
-        assert about["secret"] == [str(tmp_path / ".colleo")] and argv[3] == "--" and argv[5] == "lock-probe"
-        return subprocess.CompletedProcess(
-            argv, int(about["chore"]), "a chore can start programs\n" * about["chore"], ""
-        )
+        about = json.loads(argv[6])
+        assert argv[5] == "lock-probe" and about["chore"] == asked["chore"] and about["kept"] in asked["keep"]
+        assert about["parent"] == os.getpid() and Path(about["kept"]).is_file() and Path(about["file"]).is_file()
+        tried.append(asked)
+        both = "OPEN it cannot start another program\nOPEN it cannot move it\n"
+        out = "ok   it can read it\n" + both * asked["chore"]
+        return subprocess.CompletedProcess(argv, int(asked["chore"]), out, "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(lock.LockUnavailable, match="does not hold on this computer: a chore can start programs"):
+    with pytest.raises(
+        lock.LockUnavailable, match="for a chore: it cannot start another program; for a chore: it cannot move it"
+    ):
         lock_windows.argv(["x"], tmp_path, tmp_path, None, tmp_path, (), ((), ()), ())
     assert (
         len(tried) == 2
@@ -98,7 +132,12 @@ def test_nobody_starts_when_the_lock_does_not_hold(client, tmp_path, monkeypatch
         and not (tmp_path / "local/ColleoWork/lock").exists()
     )
     # For whoever looks for the reason: which try, and what the folders say.
-    assert "for a chore, code 1:" in lock_windows.report() and "O:SYD:" in lock_windows.report()
+    said = lock_windows.report()
+    assert "--- a colleague, code 0" in said and "--- a chore, code 1" in said and "O:SYD:" in said
+    # A probe that says nothing has proved nothing.
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, "", ""))
+    lock_windows._missing.cache_clear()
+    assert "it said nothing" in lock_windows.missing()
     monkeypatch.setenv("COLLEO_APPRUN", "")
     lock_windows._missing.cache_clear()
     assert "need the installed Colleo" in lock_windows.missing()

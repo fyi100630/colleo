@@ -15,8 +15,10 @@ use serde_json::Value;
 pub struct Plan {
     /// Folders and files that may be written: the copy, the temporary folder, the tools' state.
     pub write: Vec<String>,
-    /// What in there steers later runs outside the lock: read only.
+    /// What steers later runs outside the lock: read only.
     pub keep: Vec<String>,
+    /// The folders those lie in: nothing in them may be made, deleted or moved.
+    pub still: Vec<String>,
     /// Never to be read.
     pub secret: Vec<String>,
     /// A chore: only `programs` may start, and of the user's files only `read` can be read.
@@ -53,6 +55,7 @@ pub fn plan(text: &str) -> Result<Plan, String> {
     let out = Plan {
         write: list(&v, "write")?,
         keep: list(&v, "keep")?,
+        still: list(&v, "still")?,
         secret: list(&v, "secret")?,
         chore: v.get("chore").and_then(Value::as_bool).unwrap_or(false),
         read: list(&v, "read")?,
@@ -61,7 +64,21 @@ pub fn plan(text: &str) -> Result<Plan, String> {
     if out.write.is_empty() {
         return Err("the plan names no folder to work in".into());
     }
+    if let Some(path) = exposed(&out) {
+        return Err(format!(
+            "{path} lies in a folder that may be written, so it could be deleted there"
+        ));
+    }
     Ok(out)
+}
+
+/// Something that is to be kept, below a folder that may be written. Who may
+/// write in a folder may also delete and move what is in it, whatever that
+/// says itself: such a plan promises what Windows does not hold.
+fn exposed(plan: &Plan) -> Option<&String> {
+    let below = |p: &str, top: &str| plain(p) == plain(top) || plain(p).starts_with(&format!("{}\\", plain(top)));
+    let mut kept = plan.keep.iter().chain(&plan.still);
+    kept.find(|k| plan.write.iter().any(|w| below(k, w)))
 }
 
 /// PLAN -- PROGRAM ARGS
@@ -245,6 +262,22 @@ mod tests {
         ] {
             assert!(plan(bad).is_err(), "{bad}");
         }
+    }
+
+    /// On the first Windows with a working copy it could still delete and move
+    /// the user's settings: they lay in a folder it could write.
+    #[test]
+    fn what_is_kept_never_lies_in_a_folder_that_may_be_written() {
+        let ask = |write: &str, keep: &str, still: &str| {
+            let v = serde_json::json!({"write": [write], "keep": [keep], "still": [still]});
+            plan(&v.to_string()).map(|_| ())
+        };
+        let home = r"C:\Users\a\.claude";
+        assert!(ask(&format!(r"{home}\projects"), &format!(r"{home}\settings.json"), home).is_ok());
+        assert!(ask(home, &format!(r"{home}\settings.json"), r"C:\Users\b").is_err());
+        assert!(ask(r"C:\Users\A\.CLAUDE", &format!(r"{home}\hooks"), r"C:\Users\b").is_err());
+        assert!(ask(home, r"C:\x\y", home).is_err());
+        assert!(ask(r"C:\Users\a\.cla", &format!(r"{home}\hooks"), home).is_ok());
     }
 
     #[test]

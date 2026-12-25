@@ -76,12 +76,20 @@ delete or move what steers the user's own agents, to reach Colleo's process,
 the user's desktop and Explorer and, for a chore, to read a file of the user's
 and to start a program. If one of these works, no colleague starts and the app
 says which. `brain\python\python.exe -I -m colleo.team.lock_windows` in the
-install folder prints the whole report: each step that failed with Windows' own
-error number, and the access list and label of every folder it was about.
-The copies colleagues work in are in `%LOCALAPPDATA%\ColleoWork`. The lock gives `.claude`, `.codex` and `.gemini` in the home folder
-an entry for a number only it uses and the low label, and `.ssh`, `.aws`,
-`.colleo` and the like a label that keeps programs at the low level from reading
-them. The user's own access does not change.
+install folder prints the whole report: every step (`ok` or `OPEN`) with
+Windows' own error number, and the access list and label of every folder it was
+about. The copies colleagues work in are in `%LOCALAPPDATA%\ColleoWork`.
+
+What the lock writes on the user's folders: in `.claude`, `.codex` and `.gemini`
+only what the tools write down for themselves (`projects`, `sessions`, logs …)
+gets the low label and an entry for a number only the lock uses. The folders
+themselves, their settings, hooks and programs stay at the medium level, where a
+colleague can read them but not change, delete or move them: who may write in a
+folder may on Windows also delete what is in it. `.ssh`, `.aws`, `.colleo` and the
+like get a label that keeps programs at the low level from reading them. The
+user's own programs keep their access. While a colleague works, the folders it
+writes in cannot be moved or renamed. The same command with `--undo` takes the
+labels and entries back.
 
 A colleague needs Git for Windows, and works with Windows PowerShell. Sandboxes
 need WSL 2 (`wsl --install --no-distribution`, once, as administrator).

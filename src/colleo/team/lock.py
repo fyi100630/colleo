@@ -220,5 +220,6 @@ def child_env(tmp: Path, extra: dict[str, str] | None = None, env: dict[str, str
     out.update(GIT_TERMINAL_PROMPT="0", TMPDIR=str(tmp), CLAUDE_CODE_TMPDIR=str(tmp))
     if sys.platform == "win32":  # the Bash of Git for Windows cannot run inside the lock
         out.update(TEMP=str(tmp), TMP=str(tmp), CLAUDE_CODE_USE_POWERSHELL_TOOL="1")
+        out["CODEX_SQLITE_HOME"] = str(tmp)  # it makes new files beside its database, which ~/.codex does not take
     out.update(extra or {})
     return out

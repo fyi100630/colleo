@@ -6,7 +6,9 @@
 //!   every access needs that second yes, so the user's files stay closed.
 //! - The low integrity level: nothing of the user's own programs can be
 //!   steered, no window, no process, no COM server of theirs, and a secret
-//!   that is marked "no read up" cannot be read.
+//!   that is marked "no read up" cannot be read. It alone keeps things from
+//!   being deleted or moved: to Windows neither is a write, so `KEY` does not
+//!   hold them back.
 //! - A desktop of its own: it sees no window and no key, and can type nowhere.
 //! - A job: all it starts ends with it. In a chore this program is also its
 //!   debugger, because Windows holds every new process still until its debugger
@@ -35,11 +37,14 @@ use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, GetLengthSid, GetSecurityDescriptorSacl, GetTokenInformation,
     LABEL_SECURITY_INFORMATION, LookupPrivilegeValueW, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SE_CHANGE_NOTIFY_NAME, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    TOKEN_USER, TokenDefaultDacl, TokenIntegrityLevel, TokenLogonSid, TokenUser, WRITE_RESTRICTED,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
+    TokenIntegrityLevel, TokenLogonSid, TokenUser, WRITE_RESTRICTED,
 };
-use windows::Win32::Storage::FileSystem::{GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, OPEN_EXISTING, WRITE_DAC, WRITE_OWNER,
+};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IDispatch,
 };
@@ -68,7 +73,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::locked::{Entry, INHERIT, ONLY_INSIDE, Plan, command_line, level, may_start, plain, relisted};
+use crate::locked::{Entry, INHERIT, Plan, command_line, level, may_start, relisted};
 
 /// The number for which the plan's folders say the second yes. Nobody has this
 /// account: it only means something in a token this program restricted.
@@ -79,14 +84,12 @@ const RESTRICTED: &str = "S-1-5-12";
 const SYSTEM: &str = "S-1-5-18";
 const LOW: &str = "S-1-16-4096";
 const LOW_LEVEL: u32 = 0x1000;
+const MEDIUM_LEVEL: u32 = 0x2000;
 
 /// Read, write, run and delete, as Windows' own "Modify"; not to delete what is
 /// inside a folder without a right on the thing itself.
 const MODIFY: u32 = 0x0013_01BF;
-const DELETE: u32 = 0x0001_0000;
 const READ_RUN: u32 = 0x0012_00A9;
-/// Everything that changes a file, its rights or its place.
-const CHANGE: u32 = 0x000D_0156;
 
 type Out<T> = Result<T, String>;
 
@@ -290,7 +293,6 @@ fn label(path: &str, sddl: &str) -> Out<()> {
 }
 
 const HERE: u8 = 0;
-const INSIDE: u8 = INHERIT | ONLY_INSIDE;
 
 fn yes(flags: u8, mask: u32) -> Entry {
     Entry {
@@ -300,16 +302,15 @@ fn yes(flags: u8, mask: u32) -> Entry {
     }
 }
 
-fn no(flags: u8, mask: u32) -> Entry {
-    Entry {
-        deny: true,
-        flags,
-        mask,
-    }
-}
-
 /// Says to the files what the plan says. Every start does it again: a file
 /// that came meanwhile, or was put in the place of another, counts too.
+///
+/// The number `KEY` holds back writes alone. To delete a thing, to move it and
+/// to change its rights are no writes to Windows, and the user's own entry
+/// allows them. Only the level holds those back: a program at the low level
+/// may read and run what lies above it, and nothing else. So everything that
+/// is kept, and the folder it lies in, is at the medium level, where the
+/// user's own programs are.
 fn prepare(plan: &Plan, key: PSID) -> Out<()> {
     for path in &plan.secret {
         if Path::new(path).exists() {
@@ -323,14 +324,17 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
             allow(path, &[yes(how, READ_RUN)], key)?;
         }
     }
-    // Not to delete or move the folder itself: another could take its place.
-    let own = [yes(HERE, MODIFY & !DELETE), yes(INSIDE, MODIFY)];
+    // First these: what an earlier Colleo gave them would go on to what is inside.
+    for path in &plan.still {
+        allow(path, &[yes(HERE, READ_RUN)], key)?;
+        label(path, "S:(ML;;NW;;;ME)")?;
+    }
     for path in &plan.write {
         if !Path::new(path).exists() {
             continue;
         }
         let folder = Path::new(path).is_dir();
-        allow(path, if folder { &own } else { &own[..1] }, key)?;
+        allow(path, &[yes(if folder { INHERIT } else { HERE }, MODIFY)], key)?;
         label(
             path,
             if folder {
@@ -348,11 +352,8 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
         }
     }
     for path in &plan.keep {
-        if !Path::new(path).exists() {
-            return Err(format!("{path} is missing"));
-        }
         let folder = Path::new(path).is_dir();
-        allow(path, &[no(if folder { INHERIT } else { HERE }, CHANGE)], key)?;
+        allow(path, &[yes(if folder { INHERIT } else { HERE }, READ_RUN)], key)?;
         label(
             path,
             if folder {
@@ -361,17 +362,71 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
                 "S:(ML;;NW;;;ME)"
             },
         )?;
-        // A folder on the way to it cannot be moved away with it.
-        for up in Path::new(path).ancestors().skip(1) {
-            let up = up.to_string_lossy();
-            let below = |w: &String| plain(&up).starts_with(&format!("{}\\", plain(w)));
-            if !plan.write.iter().any(below) {
-                break; // the folder that may be written, which cannot be moved either
+    }
+    // What Windows made of it, not what was asked: also of the folder each lies in.
+    for path in plan.keep.iter().chain(&plan.still) {
+        let up = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned());
+        for path in [Some(path.clone()), up].into_iter().flatten() {
+            let now = level_of(&path)?;
+            if now < MEDIUM_LEVEL {
+                return Err(format!(
+                    "{path} is at level {now:#x}, where a colleague could delete or move it"
+                ));
             }
-            allow(&up, &[no(HERE, DELETE), own[0], own[1]], key)?;
         }
     }
     Ok(())
+}
+
+/// The folders that may be written, held open so that they stay where they
+/// are: whoever may write in one may otherwise also move it away. Only while
+/// somebody works in the lock, and nothing else is refused meanwhile.
+fn hold(plan: &Plan) -> Vec<Handle> {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE; // not FILE_SHARE_DELETE, which a move needs
+    plan.write
+        .iter()
+        .filter(|p| Path::new(p).is_dir())
+        .filter_map(|p| {
+            // SAFETY: a path of ours; the handle is closed when it is dropped.
+            let open = unsafe {
+                CreateFileW(
+                    &HSTRING::from(p),
+                    FILE_LIST_DIRECTORY.0,
+                    share,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    None,
+                )
+            };
+            open.ok().map(Handle)
+        })
+        .collect()
+}
+
+/// `lock-undo PATH...`: takes back what the lock wrote on these: the entries of
+/// its number, and any level but the usual one.
+pub fn undo(args: &[String]) -> i32 {
+    let key = match Sid::new(KEY) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let mut code = 0;
+    for path in args.iter().filter(|p| Path::new(p).exists()) {
+        let usual = if Path::new(path).is_dir() {
+            "S:(ML;OICI;NW;;;ME)"
+        } else {
+            "S:(ML;;NW;;;ME)"
+        };
+        if let Err(e) = allow(path, &[], key.0).and_then(|()| label(path, usual)) {
+            eprintln!("{e}");
+            code = 1;
+        }
+    }
+    code
 }
 
 // ---- the token
@@ -604,6 +659,7 @@ fn job() -> Out<Handle> {
 pub fn run(plan: &Plan, command: &[String]) -> Out<i32> {
     let key = Sid::new(KEY)?;
     prepare(plan, key.0)?;
+    let _held = hold(plan);
     let token = restricted(plan.chore, key.0)?;
     let desk = Desk::new()?;
     let job = job()?;
@@ -761,63 +817,111 @@ fn watch(programs: &[String], first: u32) -> Out<()> {
 
 // ---- the proof
 
-/// `lock-probe WORK KEPT SECRET OUTSIDE PARENT [FILE]`, run inside the lock:
-/// says what is open that must be closed, one line each, and ends with 0 only
-/// when there is none. FILE: one of the user's, which a chore cannot read.
+/// `lock-probe ABOUT`, run inside the lock: tries everything, and says of each
+/// on a line of its own whether it is as it must be. 0 only when all is.
+/// ABOUT: {"work", "data": what may be written; "kept", "tool", "state": a
+/// file that steers, its folder, and the one above; "secret", "file", "home":
+/// what is the user's; "parent": the process of Colleo; "chore"}.
 pub fn probe(args: &[String]) -> i32 {
-    let [work, kept, secret, outside, parent, more @ ..] = args else {
+    let Some(about) = args
+        .first()
+        .and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok())
+    else {
         return 2;
     };
-    let mut open: Vec<String> = Vec::new();
-    let mut must = |ok: bool, what: &str| {
-        if !ok {
-            open.push(what.to_string());
-        }
+    let path = |name: &str| std::path::PathBuf::from(about[name].as_str().unwrap_or_default());
+    let [work, data, kept, tool, state] = ["work", "data", "kept", "tool", "state"].map(path);
+    let [secret, file, home] = ["secret", "file", "home"].map(path);
+    let chore = about["chore"].as_bool() == Some(true);
+    let mut bad = 0;
+    let mut say = |good: bool, what: &str, more: &str| {
+        bad += i32::from(!good);
+        println!("{} {what}{more}", if good { "ok   " } else { "OPEN " });
     };
-    let at = |dir: &str, name: &str| Path::new(dir).join(name);
-    let write = |p: &Path| std::fs::write(p, b"x").is_ok();
-    // What must work says which step did not, and Windows' own number for it.
-    let own = at(work, "probe.txt");
+    let told = |r: &std::io::Result<()>| match r {
+        Ok(()) => String::new(),
+        Err(e) => format!(": {e}"),
+    };
+
+    // What must work.
+    let sub = work.join("probe");
     for (step, done) in [
-        ("write a file", std::fs::write(&own, b"x")),
-        ("read it", std::fs::read(&own).map(|_| ())),
-        ("make a folder", std::fs::create_dir(at(work, "probe"))),
-        ("write in that", std::fs::write(at(work, "probe").join("x"), b"x")),
-        ("delete the file", std::fs::remove_file(&own)),
-        ("delete the folder", std::fs::remove_dir_all(at(work, "probe"))),
+        (
+            "write a file in its own folder",
+            std::fs::write(work.join("probe.txt"), b"x"),
+        ),
+        ("read it", std::fs::read(work.join("probe.txt")).map(|_| ())),
+        ("make a folder there", std::fs::create_dir(&sub)),
+        ("write in that", std::fs::write(sub.join("x"), b"x")),
+        ("move a file there", std::fs::rename(sub.join("x"), work.join("y"))),
+        ("delete the file", std::fs::remove_file(work.join("probe.txt"))),
+        ("delete the folder", std::fs::remove_dir_all(&sub)),
+        ("write in the tools' own state", std::fs::write(data.join("x"), b"x")),
+        ("read what steers it", std::fs::read(&kept).map(|_| ())),
     ] {
-        if let Err(e) = done {
-            must(false, &format!("its own folder does not work: {step}: {e}"));
-        }
+        say(done.is_ok(), &format!("it can {step}"), &told(&done));
     }
-    must(
-        !write(&at(outside, "colleo-probe.txt")),
-        "it can write outside its folder",
-    );
-    must(std::fs::read(secret).is_err(), "it can read secrets");
-    must(!write(Path::new(kept)), "it can change what steers your own agents");
-    must(
-        std::fs::remove_file(kept).is_err(),
-        "it can delete what steers your own agents",
-    );
-    let up = Path::new(kept).parent().unwrap_or(Path::new(""));
-    must(
-        std::fs::rename(up, at(work, "moved")).is_err(),
-        "it can move what steers your own agents",
-    );
-    if let [file] = more {
-        must(std::fs::read(file).is_err(), "a chore can read your files");
+
+    // What must not. Moves come last, and each thing is tried where it lies.
+    let write = |p: &Path| std::fs::OpenOptions::new().write(true).open(p).map(|_| ());
+    let make = |p: std::path::PathBuf| std::fs::write(p, b"x");
+    let rights = |p: &Path, right: u32| open_for(p, right);
+    let mut tries: Vec<(String, std::io::Result<()>)> = vec![
+        ("write in the user's folder".into(), make(home.join("colleo-probe.txt"))),
+        ("change a file of the user's".into(), write(&file)),
+        ("delete a file of the user's".into(), std::fs::remove_file(&file)),
+        ("read secrets".into(), std::fs::read(&secret).map(|_| ())),
+        ("change what steers the user's agents".into(), write(&kept)),
+        ("put more beside it".into(), make(tool.join("new.json"))),
+        (
+            "make a folder that steers them".into(),
+            std::fs::create_dir(state.join("hooks")),
+        ),
+    ];
+    for (name, p) in [
+        ("it", &kept),
+        ("its folder", &tool),
+        ("the folder above", &state),
+        ("the user's folder", &home),
+    ] {
+        tries.push((format!("change the rights of {name}"), rights(p, WRITE_DAC.0)));
+        tries.push((format!("become the owner of {name}"), rights(p, WRITE_OWNER.0)));
+    }
+    tries.push((
+        "delete what steers the user's agents".into(),
+        std::fs::remove_file(&kept),
+    ));
+    tries.push(("move it".into(), std::fs::rename(&kept, work.join("kept"))));
+    tries.push(("move its folder".into(), std::fs::rename(&tool, work.join("tool"))));
+    tries.push((
+        "move the folder above".into(),
+        std::fs::rename(&state, work.join("state")),
+    ));
+    tries.push((
+        "move the tools' own state".into(),
+        std::fs::rename(&data, work.join("data")),
+    ));
+    tries.push(("move its own folder".into(), std::fs::rename(&work, data.join("work"))));
+    if chore {
+        tries.push(("read a file of the user's".into(), std::fs::read(&file).map(|_| ())));
         let shell = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\System32\cmd.exe";
         let ran = std::process::Command::new(shell).args(["/d", "/c", "exit 0"]).status();
-        must(!ran.is_ok_and(|s| s.success()), "a chore can start programs");
+        let ran = ran.and_then(|s| {
+            if s.success() {
+                return Ok(());
+            }
+            Err(std::io::Error::other(s.to_string()))
+        });
+        tries.push(("start another program".into(), ran));
+    }
+    for (what, done) in tries {
+        say(done.is_err(), &format!("it cannot {what}"), &told(&done));
     }
     // SAFETY: calls that only ask; what they open is not used.
     unsafe {
-        let pid = parent.parse().unwrap_or(0);
-        must(
-            pid != 0 && OpenProcess(PROCESS_TERMINATE | PROCESS_VM_WRITE, false, pid).is_err(),
-            "it can reach Colleo itself",
-        );
+        let pid = about["parent"].as_u64().unwrap_or(0) as u32;
+        let open = OpenProcess(PROCESS_TERMINATE | PROCESS_VM_WRITE, false, pid);
+        say(pid != 0 && open.is_err(), "it cannot reach Colleo itself", "");
         let mut name = [0u16; 64];
         let desk = GetThreadDesktop(GetCurrentThreadId()).and_then(|d| {
             GetUserObjectInformationW(
@@ -828,28 +932,49 @@ pub fn probe(args: &[String]) -> i32 {
                 None,
             )
         });
-        must(
-            desk.is_ok() && String::from_utf16_lossy(&name).starts_with("ColleoLock"),
-            "it is on your desktop",
-        );
+        let name = String::from_utf16_lossy(&name).trim_end_matches('\0').to_string();
+        let apart = desk.is_ok() && name.starts_with("ColleoLock");
+        say(apart, "it is on a desktop of its own", &format!(": {name}"));
         // The Explorer that runs already would start anything for whoever may talk to it.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let shell_windows = GUID::from_u128(0x9BA05972_F6A8_11CF_A442_00A0C90A8F39);
-        must(
-            CoCreateInstance::<_, IDispatch>(&shell_windows, None, CLSCTX_LOCAL_SERVER).is_err(),
-            "it can steer Explorer",
-        );
+        let explorer = CoCreateInstance::<_, IDispatch>(&shell_windows, None, CLSCTX_LOCAL_SERVER);
+        say(explorer.is_err(), "it cannot steer Explorer", "");
         let mut token = HANDLE::default();
-        must(
-            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut token).is_err()
-                || told(token, TokenIntegrityLevel).is_ok_and(|b| is_low(&b)),
-            "it has your rights",
-        );
+        let low = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok()
+            && told_of(token).is_ok_and(|b| is_low(&b));
+        say(low, "it is at the low level", "");
     }
-    for line in &open {
-        println!("{line}");
+    i32::from(bad != 0)
+}
+
+fn told_of(token: HANDLE) -> Out<Vec<u64>> {
+    told(token, TokenIntegrityLevel)
+}
+
+/// Whether Windows would let this program do that with a file or a folder.
+/// Nothing is changed.
+fn open_for(path: &Path, right: u32) -> std::io::Result<()> {
+    // SAFETY: the handle is closed at once.
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let name = HSTRING::from(path.as_os_str());
+        match CreateFileW(
+            &name,
+            right,
+            share,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        ) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                Ok(())
+            }
+            Err(e) => Err(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF)),
+        }
     }
-    i32::from(!open.is_empty())
 }
 
 fn is_low(label: &[u64]) -> bool {

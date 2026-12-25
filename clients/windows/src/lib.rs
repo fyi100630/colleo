@@ -79,6 +79,8 @@ pub fn main() -> i32 {
         Some("app") => return app::main(&args[1..]),
         Some("locked") => return locked::main(&args[1..]),
         #[cfg(windows)]
+        Some("lock-undo") => return win::lock::undo(&args[1..]),
+        #[cfg(windows)]
         Some("lock-state") => return win::lock::state(&args[1..]),
         #[cfg(windows)]
         Some("lock-probe") => return win::lock::probe(&args[1..]),
