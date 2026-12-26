@@ -173,8 +173,11 @@ def _about(base: Path, hidden: Path, file: Path, chore: bool, exe: Path) -> tupl
     """(the plan, what the probe is told): as for a real colleague, with a tool's folder of our own."""
     state, tool, data = base / "state", base / "state/tool", base / "state/data"
     base.mkdir(parents=True)
-    desk = base / "desk"
-    desk.mkdir(mode=0o700)  # as Colleo and others make private folders: Windows then names the owner alone
+    desk = base
+    # As Colleo and others make private folders, one in another: Windows then names the owner alone, on each.
+    for name in ("desk", "of", "its", "own"):
+        desk = desk / name
+        desk.mkdir(mode=0o700)
     for p in (desk / "work", desk / "tmp", tool, data):
         p.mkdir(parents=True, exist_ok=True)
     kept, secret = tool / "settings.json", hidden / "lock-secret"

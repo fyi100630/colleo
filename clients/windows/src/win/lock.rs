@@ -73,7 +73,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::locked::{Entry, INHERIT, Plan, command_line, gives, level, may_start, relisted};
+use crate::locked::{Entry, INHERIT, Plan, by_ownership_alone, command_line, gives, level, may_start, relisted};
 
 /// The number for which the plan's folders say the second yes. Nobody has this
 /// account: it only means something in a token this program restricted.
@@ -200,6 +200,20 @@ fn allow(path: &str, ours: &[Entry], key: PSID) -> Out<()> {
 /// Gives the user by name what they have as the owner. Nobody else gets
 /// anything, and where they are named already nothing changes.
 fn name_user(path: &str, mask: u32) -> Out<()> {
+    name_if(path, mask, |list, user, _| !gives(list, user, mask))
+}
+
+/// The same for reading a folder on the way, and only where the list says
+/// nothing but "its owner" and that is the user. Every other folder there, such
+/// as `C:\Users`, stays as it is.
+fn name_owner(path: &str) -> Out<()> {
+    name_if(path, READ_RUN, |list, user, owner| {
+        owner == user && by_ownership_alone(list, user, READ_RUN)
+    })
+}
+
+/// `wanted`: of the access list, the user's number and the owner's.
+fn name_if(path: &str, mask: u32, wanted: impl Fn(&[u8], &[u8], &[u8]) -> bool) -> Out<()> {
     if !Path::new(path).exists() {
         return Ok(());
     }
@@ -207,27 +221,31 @@ fn name_user(path: &str, mask: u32) -> Out<()> {
     // SAFETY: Windows filled the struct in; the buffer outlives every use of the number.
     let sid = unsafe { (*(user.as_ptr() as *const TOKEN_USER)).User.Sid };
     let (mut old, mut whole) = (null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
-    // SAFETY: as in `allow`.
-    let named = unsafe {
-        let what = DACL_SECURITY_INFORMATION;
+    let mut owner = PSID::default();
+    // SAFETY: as in `allow`; the owner's number lies in `whole` too.
+    let wanted = unsafe {
+        let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let name = HSTRING::from(path);
         let got = GetNamedSecurityInfoW(
             &name,
             SE_FILE_OBJECT,
             what,
-            None,
+            Some(&mut owner),
             None,
             Some(&mut old),
             None,
             &mut whole,
         );
         fine(&format!("read the access list of {path}"), got)?;
-        let number = std::slice::from_raw_parts(sid.0 as *const u8, GetLengthSid(sid) as usize);
-        let named = gives(bytes(old), number, mask);
+        let number = |sid: PSID| match sid.is_invalid() {
+            true => &[][..],
+            false => std::slice::from_raw_parts(sid.0 as *const u8, GetLengthSid(sid) as usize),
+        };
+        let wanted = wanted(bytes(old), number(sid), number(owner));
         LocalFree(Some(HLOCAL(whole.0)));
-        named
+        wanted
     };
-    if named {
+    if !wanted {
         return Ok(());
     }
     let how = if mask == ALL && Path::new(path).is_dir() {
@@ -358,9 +376,10 @@ fn prepare(plan: &Plan, key: PSID) -> Out<()> {
     // and to a restricted token that is nobody.
     for path in &plan.write {
         name_user(path, ALL)?;
-        // PowerShell looks its folder up in the one above, or it starts in its own.
-        if let Some(up) = Path::new(path).parent() {
-            name_user(&up.to_string_lossy(), READ_RUN)?;
+        // PowerShell looks at every folder on the way, or it starts somewhere else.
+        for up in Path::new(path).ancestors().skip(1) {
+            // One that does not even say who may read it is not the user's own: it stays as it is.
+            let _ = name_owner(&up.to_string_lossy());
         }
     }
     for path in &plan.read {

@@ -168,6 +168,13 @@ pub fn entries(acl: &[u8]) -> Option<Vec<(u8, u8, &[u8])>> {
     Some(out)
 }
 
+/// Whether the user gets that much only as the owner, as in what Python makes
+/// with mode 0700.
+pub fn by_ownership_alone(list: &[u8], user: &[u8], mask: u32) -> bool {
+    const OWNER_RIGHTS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0]; // S-1-3-4
+    gives(list, &OWNER_RIGHTS, mask) && !gives(list, user, mask)
+}
+
 /// Whether the list gives this one that much there itself, by its own number.
 /// OWNER RIGHTS does not count: what Python makes with mode 0700 gives the user
 /// nothing else, and a restricted token gets nothing from it.
@@ -395,7 +402,7 @@ mod tests {
         let size = only.len() as u16;
         only[2..4].copy_from_slice(&size.to_le_bytes());
         only[10..12].copy_from_slice(&(size - 8).to_le_bytes());
-        assert!(!gives(&only, &USER, 0x1200A9));
+        assert!(!gives(&only, &USER, 0x1200A9) && by_ownership_alone(&only, &USER, 0x1200A9));
         let all = Entry {
             deny: false,
             flags: INHERIT,
@@ -403,6 +410,9 @@ mod tests {
         };
         let new = relisted(&only, &USER, &[all]).unwrap();
         assert!(gives(&new, &USER, 0x1F01FF) && entries(&new).unwrap().len() == 2);
+        assert!(!by_ownership_alone(&new, &USER, 0x1200A9), "once is enough");
+        // A folder such as C:\Users names neither: it is left alone.
+        assert!(!by_ownership_alone(&acl(&[(0, 0, 0x1200A9, KEY)]), &USER, 0x1200A9));
         // Only for what is inside, too little, or a "no": not given here.
         for (kind, flags, mask) in [(0, 0xB, 0x1F01FF), (0, 0, 0x1200A9), (1, 0, 0x1F01FF)] {
             assert!(!gives(&acl(&[(kind, flags, mask, USER)]), &USER, 0x1F01FF));
