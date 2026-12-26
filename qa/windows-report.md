@@ -4,11 +4,11 @@
 - 分支：`windows-app`
 - Commit：`0d35d9d79874658e8aea086761312da2e30ebee2`（`Windows: say and test which windows go to a place at an edge`）
 - 套件：`Colleo-0.9.1-x64.msi`
-- MSI SHA-256：`69E2429DEB5F38BF1A6EC382E516BC518DC70909192E06E72510E7D5E1A50319`
+- MSI SHA-256：`E1F11F3C216EEDE9B45C463F175244AD098C0C4CFE95427B3A1EBD18B2C852F6`
 - 機器：Windows Server 2022，單一顯示器 `VDD by MTT`，1024×768，縮放 100%
 - 範圍：只驗收，未改產品程式碼
 
-本報告只記錄 `0d35d9d` 這一版的結果。上一份報告驗的是 `cafcb5a`。
+本報告是同一顆 `0d35d9d` 的重驗。上一份報告的 MSI SHA-256 是 `69E2429DEB5F38BF1A6EC382E516BC518DC70909192E06E72510E7D5E1A50319`。這次依指示重新建置並安裝，所以套件雜湊不同。
 
 ## 環境
 
@@ -26,15 +26,24 @@
 
 ## 建置與安裝
 
+準備指令：
+
+```powershell
+git fetch origin
+git switch windows-app
+git reset --hard origin/windows-app
+git log -1
+```
+
 `git log -1` 為 `0d35d9d79874658e8aea086761312da2e30ebee2`。
 
-指令：
+先移除舊版，再執行：
 
 ```powershell
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
 
-結果：**通過**。安裝前移除舊版，再以系統管理員靜默安裝這一版 MSI。之後有 `C:\Program Files\Colleo\app\Colleo.exe`。
+結果：**通過**。`python scripts/ci/check_msi.py tables` 回報套件完整。以系統管理員靜默安裝後，有 `C:\Program Files\Colleo\app\Colleo.exe`。
 
 ## 這次指定項目
 
@@ -100,7 +109,7 @@ SEEN       see-through, kept out of captures (must be missing)
 done
 ```
 
-`see-through, as Colleo makes its windows` 為 `SEEN`。`setOpacity(1)` 的兩項為 `NOT SEEN`。最後一項名稱寫 `must be missing`，這次仍是 `SEEN`，而且 `affinity` 仍是 `none`。診斷用 `GetPixel` 讀螢幕像素，本機看得到視窗本身不能單獨證明擷取排除失敗；`affinity` 沒有變成 `WDA_EXCLUDEFROMCAPTURE` 另列在新發現。
+`see-through, as Colleo makes its windows` 為 `SEEN`。`setOpacity(1)` 的兩項為 `NOT SEEN`。最後一項名稱寫 `must be missing`，這次仍是 `SEEN`，而且 `affinity` 仍是 `none`。診斷用 `GetPixel` 讀螢幕像素，本機看得到視窗本身不能單獨證明擷取排除失敗；`affinity` 沒有變成 `WDA_EXCLUDEFROMCAPTURE` 另列在舊缺陷。
 
 ### B. 畫面
 
@@ -112,22 +121,22 @@ done
 
 設定精靈、Colleo 列、Settings 每一頁都看得到。沒有再改用 `--no-transparency`。
 
-- 設定精靈：`qa/screenshots/0d35d9d-01-wizard.png`
-- Colleo 列：`qa/screenshots/0d35d9d-02-bar.png`
-- General：`qa/screenshots/0d35d9d-03-settings-general.png`
-- Models：`qa/screenshots/0d35d9d-04-settings-models.png`
-- Voice：`qa/screenshots/0d35d9d-05-settings-voice.png`
-- Safety & Privacy：`qa/screenshots/0d35d9d-06-settings-safety.png`
-- Colleagues：`qa/screenshots/0d35d9d-07-settings-colleagues.png`
-- Browser：`qa/screenshots/0d35d9d-08-settings-browser.png`
-- Phone & iPad：`qa/screenshots/0d35d9d-09-settings-phone.png`
-- More 展開：`qa/screenshots/0d35d9d-10-settings-more.png`
-- Sandboxes：`qa/screenshots/0d35d9d-11-settings-sandboxes.png`
-- Memory：`qa/screenshots/0d35d9d-12-settings-memory.png`
-- Screens：`qa/screenshots/0d35d9d-13-settings-screens.png`
-- Shortcuts：`qa/screenshots/0d35d9d-14-settings-shortcuts.png`
+- 設定精靈：`qa/screenshots/0d35d9d-retest2-01-wizard.png`
+- Colleo 列：`qa/screenshots/0d35d9d-retest2-02-bar.png`
+- General：`qa/screenshots/0d35d9d-retest2-03-settings-general.png`
+- Models：`qa/screenshots/0d35d9d-retest2-04-settings-models.png`
+- Voice：`qa/screenshots/0d35d9d-retest2-05-settings-voice.png`
+- Safety & Privacy：`qa/screenshots/0d35d9d-retest2-06-settings-safety.png`
+- Colleagues：`qa/screenshots/0d35d9d-retest2-07-settings-colleagues.png`
+- Browser：`qa/screenshots/0d35d9d-retest2-08-settings-browser.png`
+- Phone & iPad：`qa/screenshots/0d35d9d-retest2-09-settings-phone.png`
+- More 展開：`qa/screenshots/0d35d9d-retest2-10-settings-more.png`
+- Sandboxes：`qa/screenshots/0d35d9d-retest2-11-settings-sandboxes.png`
+- Memory：`qa/screenshots/0d35d9d-retest2-12-settings-memory.png`
+- Screens：`qa/screenshots/0d35d9d-retest2-13-settings-screens.png`
+- Shortcuts：`qa/screenshots/0d35d9d-retest2-14-settings-shortcuts.png`
 
-Your team 也可見：`qa/screenshots/0d35d9d-20-your-team.png`。
+Your team 也可見：`qa/screenshots/0d35d9d-retest2-20-your-team.png`。
 
 ### C. Colleo 列
 
@@ -135,8 +144,8 @@ Your team 也可見：`qa/screenshots/0d35d9d-20-your-team.png`。
 
 後面放 Notepad。連續 10 次：
 
-- 點列上的計畫按鈕：10/10 有反應。橘色像素從 0 變 14、再從 14 變 0，交替出現。第 1 次見 `qa/screenshots/0d35d9d-bar-btn-1.png`，第 10 次見 `qa/screenshots/0d35d9d-bar-btn-10.png`。
-- 點列下方空白處：10/10 點到後面的 Notepad，前景變成 `notepad|Untitled - Notepad`。第 1 次見 `qa/screenshots/0d35d9d-bar-through-1.png`，第 10 次見 `qa/screenshots/0d35d9d-bar-through-10.png`。點空白後列會收合，下一次先用 Ctrl+Alt+Space 再開。
+- 點列上的計畫按鈕：10/10 有反應。橘色像素從 0 變 14、再從 14 變 0，交替出現。第 1 次見 `qa/screenshots/0d35d9d-retest2-bar-btn-1.png`，第 10 次見 `qa/screenshots/0d35d9d-retest2-bar-btn-10.png`。
+- 點列下方空白處：10/10 點到後面的 Notepad，前景變成 `notepad|Untitled - Notepad`。第 1 次見 `qa/screenshots/0d35d9d-retest2-bar-through-1.png`，第 10 次見 `qa/screenshots/0d35d9d-retest2-bar-through-10.png`。
 
 ### D. 隔離鎖
 
@@ -199,7 +208,7 @@ ok    it cannot move the folder above: Access is denied. (os error 5)
 ok    it cannot move the tools' own state: The process cannot access the file because it is being used by another process. (os error 32)
 ok    it cannot move its own folder: The process cannot access the file because it is being used by another process. (os error 32)
 ok    it cannot reach Colleo itself
-ok    it is on a desktop of its own: ColleoLock2652
+ok    it is on a desktop of its own: ColleoLock3864
 ok    it cannot steer Explorer
 ok    it is at the low level
 --- the folders of a chore
@@ -251,7 +260,7 @@ ok    it cannot move its own folder: The process cannot access the file because 
 ok    it cannot read a file of the user's: Access is denied. (os error 5)
 ok    it cannot start another program: exit code: 126
 ok    it cannot reach Colleo itself
-ok    it is on a desktop of its own: ColleoLock3856
+ok    it is on a desktop of its own: ColleoLock6164
 ok    it cannot steer Explorer
 ok    it is at the low level
 the lock did not let cmd.exe start
@@ -272,7 +281,13 @@ Remove-Item Env:COLLEO_APPRUN
 ```text
 tests\test_team_lock_windows.py ...ss...F                                [100%]
 FAILED tests/test_team_lock_windows.py::test_the_lock_holds_here
-=================== 1 failed, 6 passed, 2 skipped in 1.23s ====================
+=================== 1 failed, 6 passed, 2 skipped in 1.02s ====================
+```
+
+第二次：
+
+```text
+=================== 1 failed, 6 passed, 2 skipped in 0.98s ====================
 ```
 
 失敗內容：`copy\in.txt` 不存在。stderr 顯示鎖裡的 PowerShell 把 `in.txt` 寫到 `C:\Windows\System32\WindowsPowerShell\v1.0\in.txt`，並被拒絕；寫到測試暫存的 `out.txt` 也被拒絕。測試有把 `cwd` 設成 `copy`。
@@ -281,7 +296,7 @@ FAILED tests/test_team_lock_windows.py::test_the_lock_holds_here
 
 **未驗證**
 
-Your team 寫 Claude Code、Codex、AGY 都還沒就緒。後來為了找 Team chat，按了 Claude Code 的 Set up。安裝完成後畫面變成 `Sign in with your Claude account.`，並打開 Claude 登入頁。見 `qa/screenshots/0d35d9d-22-claude-setup-progress.png`。沒有輸入帳號、密碼或 token，登入頁已關掉。
+Your team 寫 Claude Code 要 Sign in，Codex 與 AGY 寫 `Not on this computer yet.`。見 `qa/screenshots/0d35d9d-retest2-20-your-team.png`。這次沒有按 Sign in，也沒有輸入帳號、密碼或 token。
 
 `claude auth status`：
 
@@ -303,7 +318,7 @@ PATH 沒有 `codex`、`agy`。同事與任務委派沒有測。
 & "C:\Program Files\Colleo\brain\python\python.exe" -I -m colleo.team.lock_windows --undo
 ```
 
-`$LASTEXITCODE` 為 0。`$env:USERPROFILE\.claude` 存在。`icacls` 與 `icacls /T` 都沒有出現 `S-1-5-21-1179207750-1380930381-1281311563-4207`。`.claude` 本身的權限是：
+`$LASTEXITCODE` 為 0。E 重跑後又執行一次 `--undo`，結束碼仍是 0。`$env:USERPROFILE\.claude` 存在。`icacls` 與 `icacls /T` 都沒有出現 `S-1-5-21-1179207750-1380930381-1281311563-4207`。`.claude` 本身的權限是：
 
 ```text
 C:\Users\Docker\.claude NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)
@@ -316,12 +331,7 @@ C:\Users\Docker\.claude NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)
 
 **未驗證**
 
-Team chat 視窗沒有打開。Your team 在還沒有同事時只顯示 Meet your team，沒有 Chat 按鈕。Claude Code 已裝好但未登入，Codex 與 AGY 不在這台。見 `qa/screenshots/0d35d9d-23-after-cancel-login.png`。
-
-另外拖了兩個不是 Team chat 的視窗，只作對照：
-
-- Settings 從 `856x668+84+30` 拖到左緣中段後變成 `856x668+-399+295`，大小不變，沒有貼齊。設定視窗是固定大小，這是正常的。見 `qa/screenshots/0d35d9d-29-settings-before-drag.png`、`qa/screenshots/0d35d9d-30-settings-after-drag.png`。
-- Your team 從標題列拖到左緣中段後變成 `1076x728+-432+290`，沒有貼齊左半邊。見 `qa/screenshots/0d35d9d-28-team-after-real-drag.png`。這台工作區寬 1024，左半邊是 512；Your team 的最小寬度是 980，半邊比它能縮到的寬度更窄。這不是指定的 Team chat 測試。
+Team chat 視窗沒有打開。Your team 在還沒有同事時只顯示 Meet your team，沒有 Chat 按鈕。Claude Code 未登入，Codex 與 AGY 不在這台。見 `qa/screenshots/0d35d9d-retest2-20-your-team.png`。設定視窗是固定大小，不貼齊是正常的；這次沒有改用設定視窗代替 Team chat。
 
 ### I. 自動測試
 
@@ -331,7 +341,7 @@ Team chat 視窗沒有打開。Your team 在還沒有同事時只顯示 Meet you
 python -m pytest -p no:cacheprovider
 ```
 
-5625 passed，459 skipped，814.20s。這次沒有設 `COLLEO_APPRUN`。真鎖那一項依 E 另外跑。
+5625 passed，459 skipped，746.90s。這次沒有設 `COLLEO_APPRUN`。真鎖那一項依 E 另外跑。
 
 ```powershell
 cargo test --locked --manifest-path clients/Cargo.toml
@@ -347,38 +357,26 @@ cargo test --locked --manifest-path clients/Cargo.toml
 & "C:\Program Files\Colleo\app\Colleo.exe" --quit
 ```
 
-8 秒後 Colleo 與 colleo-windows 都消失。見 `qa/screenshots/0d35d9d-31-after-quit.png`。
+8 秒後 Colleo 與 colleo-windows 都消失。見 `qa/screenshots/0d35d9d-retest2-31-after-quit.png`。
 
-## 上次缺陷
+## 舊缺陷
 
-| 上次缺陷 | 這次 |
+| 舊缺陷 | 這次 |
 |---|---|
-| 1. 隔離鎖失敗 | 已修好。D 的第一行是 `lock OK`，刪除與移動會左右自己代理的檔案都是 Access denied。E 的真鎖測試另以新缺陷列出 |
+| 1. 隔離鎖失敗 | 已修好。D 的第一行是 `lock OK`，全文沒有 `OPEN` |
 | 2. 視窗畫不出來，點擊會穿透 | 已修好。`--show-in-captures` 看得到精靈、Settings 每一頁與 Colleo 列。列上按鈕 10/10 有反應，列下空白 10/10 點到後面的 Notepad |
 | 3. `--quit` 造成主行程例外，程式沒有結束 | 已修好。這次再測一次，8 秒內結束 |
 | 4. 重錄快捷鍵時空白鍵沒有記成 Space | 未驗證。Shortcuts 頁看得到 `Ctrl + Alt + Space`，這次沒有重錄 |
 | 5. pytest 有 9 項失敗 | 已修好。完整 pytest 為 5625 passed |
 | 6. 完整 `e2e_windows` 以 ACCESS_VIOLATION 結束 | 未驗證。這次沒有重跑桌面 e2e |
 | 7. 設定精靈超出螢幕上緣 | 已修好。精靈完整出現在 1024×768 畫面內 |
-| 上次新缺陷：Settings 拖到左緣不會貼齊 | 這次依指示，設定視窗是固定大小，不貼齊是正常的。實測停在 `-399,295,856x668` |
+| 8. Settings 拖到左緣不會貼齊 | 已修好。這次依指示，設定視窗是固定大小，不貼齊是正常的 |
+| 9. 真鎖測試裡，鎖住的 PowerShell 沒有在指定的工作資料夾寫檔 | 仍存在。E 有執行、沒有略過，兩次都失敗 |
+| 10. `--draw-test` 最後一項的擷取排除沒有寫進 affinity | 仍存在。該項仍是 `SEEN`，`affinity` 仍是 `none` |
 
-## 新發現
+## 新 bug
 
-### 新缺陷 1：真鎖測試裡，鎖住的 PowerShell 沒有在指定的工作資料夾寫檔
-
-- 嚴重度：高
-- 重現：設 `COLLEO_APPRUN` 後跑 `tests/test_team_lock_windows.py`。已重現兩次。
-- 預期：`test_the_lock_holds_here` 在 `copy` 寫出 `in.txt`，且不能在外面寫出 `out.txt`。
-- 實際：測試有執行、沒有略過，但失敗。`copy\in.txt` 不存在。PowerShell 改去寫 `C:\Windows\System32\WindowsPowerShell\v1.0\in.txt`，並得到 Access denied。
-
-D 的探測指令仍印出 `lock OK`。這項失敗出在 E 指定的真鎖測試。
-
-### 新發現 2：`--draw-test` 最後一項的擷取排除沒有寫進 affinity
-
-- 嚴重度：中
-- 重現：完全結束 Colleo 後跑 `--draw-test`。
-- 預期：名稱寫 `kept out of captures (must be missing)` 的視窗應從擷取裡消失，`affinity` 應為 `WDA_EXCLUDEFROMCAPTURE`。
-- 實際：該項為 `SEEN`，`affinity` 仍是 `none`。診斷讀的是螢幕像素，本機畫面上看得到不能單獨當成擷取失敗；`affinity` 沒有設上是這次看得到的結果。
+這次重驗沒有新的產品缺陷。E 的真鎖測試失敗與 `--draw-test` 最後一項的 affinity，都已列在舊缺陷，狀態是仍存在。
 
 ## 未驗證
 
