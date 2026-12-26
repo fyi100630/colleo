@@ -14,6 +14,7 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
+const { setApart, showApart } = require("./apart");
 const { fade } = require("./fade");
 const pythonFor = require("./python");
 const { quiet, noWordLists } = require("./quiet");
@@ -34,6 +35,7 @@ let tray = null;
 let sound = null;
 let count = 0;
 let leaving = false;
+let protect = false; // whether captures leave our windows out
 
 app.setAppUserModelId(APP_ID);
 if (process.env.COLLEO_USER_DATA) app.setPath("userData", process.env.COLLEO_USER_DATA);
@@ -160,13 +162,13 @@ function make(m) {
   });
   if (m.kind === "float") win.setAlwaysOnTop(true, "screen-saver");
   win.setMenu(null);
-  const v = { win, kind: m.kind, through: !!m.through, rects: [], cut: SOLID && m.kind === "float" && !m.through, inside: null, fading: 0, bounds: { x, y, width: w, height: h } };
+  const v = { win, kind: m.kind, through: !!m.through, rects: [], cut: SOLID && m.kind === "float" && !m.through, inside: null, apart: false, fading: 0, bounds: { x, y, width: w, height: h } };
   views.set(m.id, v);
   guard(win.webContents, m.url);
   win.on("focus", () => say("focus", { id: m.id, on: true }));
   win.on("blur", () => say("focus", { id: m.id, on: false }));
   win.on("minimize", () => say("minimized", { id: m.id, on: true }));
-  win.on("restore", () => say("minimized", { id: m.id, on: false }));
+  win.on("restore", () => { keepApart(v); say("minimized", { id: m.id, on: false }); });
   win.on("close", (e) => { if (!leaving && views.has(m.id)) { e.preventDefault(); say("close", { id: m.id }); } });
   win.on("page-title-updated", (e) => e.preventDefault());
   if (m.kind === "plain") win.on("resize", () => say("sized", { id: m.id, ...win.getBounds() }));
@@ -199,6 +201,20 @@ function through(v, on) {
   v.inside = !on;
   v.win.setIgnoreMouseEvents(on);
   if (pictures) v.win.webContents.invalidate();
+}
+
+// Every window as `protect` says, those in view now and the others when they come (./apart.js).
+function keepApart(v) {
+  if (v.apart === protect || v.win.isDestroyed()) return;
+  if (v.kind === "plain") v.win.setContentProtection(protect);
+  else if (!setApart(v.win, protect, !v.inside)) return;
+  v.apart = protect;
+}
+
+function comes(v, show) {
+  if (v.apart === protect || v.kind === "plain") show();
+  else showApart(v.win, protect, !v.inside, show);
+  v.apart = protect;
 }
 
 // Without transparency a floating window is only as large as what is in it.
@@ -234,7 +250,7 @@ function show(v, on, long) {
   if (v.kind === "float") win.webContents.executeJavaScript(fade(on, long * 1000, on && !win.isVisible())).catch(() => {});
   if (on) {
     if (win.isVisible()) return;
-    win.showInactive();
+    comes(v, () => win.showInactive());
     if (v.kind === "float") win.moveTop();
   } else if (long) setTimeout(() => { if (mine === v.fading && !win.isDestroyed()) win.hide(); }, long * 1000);
   else win.hide();
@@ -297,7 +313,7 @@ const DOES = {
     if (v.win.isMinimized()) v.win.restore();
     v.win.setFocusable(true);
     if (v.kind === "float") v.win.setSkipTaskbar(true);
-    v.win.show();
+    if (v.win.isVisible()) v.win.show(); else comes(v, () => v.win.show());
     v.win.focus();
     v.win.webContents.focus();
   },
@@ -305,7 +321,7 @@ const DOES = {
   raise(m) { views.get(m.id)?.win.moveTop(); },
   minimize(m) { views.get(m.id)?.win.minimize(); },
   title(m) { views.get(m.id)?.win.setTitle(m.title); },
-  protect(m) { for (const v of views.values()) v.win.setContentProtection(m.on); },
+  protect(m) { protect = m.on; for (const v of views.values()) keepApart(v); },
   reload(m) { views.get(m.id)?.win.webContents.reload(); },
   destroy(m) { const v = views.get(m.id); views.delete(m.id); v?.win.destroy(); },
   fetched(m) {

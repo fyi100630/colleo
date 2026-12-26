@@ -106,6 +106,12 @@ shows them there too, until Colleo ends. If they are still missing then, it is
 the drawing. `Colleo.exe --draw-test` (or `--draw-test=C:\report.txt`) opens a
 small window of each kind for about 20 seconds and writes which of them could be
 seen, and what Windows says of each, into `%TEMP%\colleo-draw-test.txt`.
+Its `KEEP OUT` lines say whether Windows leaves a window out of captures. Windows 10 and
+Server 2022 refuse that for a layered window, so Colleo takes that style off for the
+moment it asks (`app/shell/apart.js`); in a remote desktop session Chromium does not ask
+at all, and Colleo's windows are in the pictures the agent gets. For the Colleo that runs,
+once it is connected, in the install folder:
+`brain\python\python.exe -I app\resources\app\app\drawtest.py --running`.
 `Colleo.exe --no-transparency` starts Colleo with windows that are not see-through:
 no shadow and no round corners, and the bar and its bubbles are cut out along
 their outlines. The agent's drawings over the screen need transparency.

@@ -472,6 +472,7 @@ def test_everything_the_app_asks_of_the_shell_is_there_and_the_other_way_round()
     "name",
     [
         "main.js",
+        "apart.js",
         "drawtest.js",
         "fade.js",
         "python.js",
@@ -726,7 +727,41 @@ def test_the_draw_test_tells_seen_from_stuck_and_missing():
       const m = require("node:module"), load = m._load; m._load = (n, ...a) => (n === "electron" ? {{}} : load(n, ...a));
       const {{ verdict }} = require({file}), a = {{ middle: [255, 0, 255] }}, b = {{ middle: [0, 255, 0] }}, c = {{ middle: [9, 90, 200] }};
       console.log(JSON.stringify([verdict(a, b), verdict(a, a), verdict(a, c), verdict(c, c), verdict({{}}, {{}})]));""")
+    out = node(f"""
+      const m = require("node:module"), load = m._load; m._load = (n, ...a) => (n === "electron" ? {{}} : load(n, ...a));
+      const {{ verdict }} = require({file}), bg = [9, 90, 200], see = [255, 0, 255], x = "WDA_EXCLUDEFROMCAPTURE";
+      console.log(JSON.stringify([[bg, x], [see, x], [bg, "none"]].map(([middle, affinity]) => verdict({{ middle }}, {{ middle, affinity }}, true))));""")
+    assert out == ["KEPT OUT", "IN CAPTURES", "IN CAPTURES"]
     assert said == ["SEEN", "STUCK on its first picture", "STUCK on its first picture", "NOT SEEN", "not known here"]
+
+
+@NODE
+def test_a_window_is_kept_out_of_captures_while_it_is_not_layered():
+    """Windows 10 and Server 2022 refuse it for a layered window, and Colleo's are: they were in every picture."""
+    file = json.dumps(str(APP / "shell/apart.js"))
+    said = node(f"""
+      Object.defineProperty(process, "platform", {{ value: "win32" }});
+      const {{ setApart, showApart }} = require({file});
+      // What Chromium and Windows do: asked when something changes in view, or as it is shown.
+      const made = (seen) => {{
+        const w = {{ seen, wants: false, layered: true, apart: false, through: true, webContents: {{ invalidate() {{ w.layered = true; }} }} }};
+        const ask = () => {{ if (!w.layered) w.apart = w.wants; }};
+        w.isVisible = () => w.seen;
+        w.setIgnoreMouseEvents = (on) => {{ w.layered = w.through = on; }};
+        w.setContentProtection = (on) => {{ if (on !== w.wants) {{ w.wants = on; if (w.seen) ask(); }} }};
+        w.show = () => {{ ask(); w.seen = true; }};
+        return w;
+      }};
+      const out = [];
+      for (const lets of [true, false]) {{
+        const a = made(true); setApart(a, true, lets); out.push([a.apart, a.layered, a.through]);
+        const b = made(false); out.push(setApart(b, true, lets)); showApart(b, true, lets, () => b.show()); out.push([b.apart, b.layered, b.through]);
+        setApart(b, false, lets); out.push([b.apart, b.layered]);
+      }}
+      const old = made(false); old.setContentProtection(true); old.show(); out.push(old.apart);
+      console.log(JSON.stringify(out));""")
+    one = lambda lets: [[True, True, lets], False, [True, True, lets], [False, True]]  # noqa: E731
+    assert said == [*one(True), *one(False), False]
 
 
 @NODE
@@ -806,7 +841,7 @@ def test_the_draw_test_goes_through_every_kind_of_window(tmp_path):
     subprocess.run(run_, env=os.environ | {"HOME": str(tmp_path)}, capture_output=True, timeout=50, check=True)
     said = out.read_text()
     assert said.endswith("done\n") and "gpu_compositing: " in said and "FAILED" not in said
-    assert len(re.findall(r"^not known here", said, re.M)) == 9  # it is Windows that knows
+    assert len(re.findall(r"^not known here", said, re.M)) == 14  # it is Windows that knows
 
 
 @pytest.mark.skipif(
