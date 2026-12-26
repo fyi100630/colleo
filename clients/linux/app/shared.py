@@ -455,6 +455,7 @@ class Shared(team_windows.TeamPages):
     def ui_loaded(self, view):
         view.page.loaded()
         self.sent.pop(view, None)
+        self.records = None if self.records is view else self.records
         view.page.call("words", self.word_message())
         if hasattr(view, "framed"):
             view.tell_frame()
@@ -1046,6 +1047,30 @@ class Shared(team_windows.TeamPages):
             self.client = None
             self.start_client()
 
+    records = None  # the window where Settings waits for new keys
+    kept_back = frozenset()  # shortcuts whose press went there instead
+
+    def ui_recording(self, view, on):
+        self.records = view if on else None
+
+    def recorded(self, e):
+        """The desktop hands Colleo the keys that are its shortcuts already, so the page that waits for keys never
+        sees them. It is told here, and they do nothing else. The stop keys stop all the same."""
+        view, name = self.records, {"colleo-alt-stop": "stop"}.get(e["id"], e["id"].removeprefix("colleo-"))
+        if not e["down"]:
+            mine = name in self.kept_back
+            self.kept_back -= {name}
+            return mine
+        if view not in self.windows.values():
+            return False
+        if not (view.active if hasattr(view, "active") else view.window.is_active()):
+            return False
+        view.page.call("recorded", self.settings[name])
+        if name == "stop":
+            return False
+        self.kept_back |= {name}
+        return True
+
     def from_client(self, client, e):
         if client is not self.client:
             return
@@ -1058,6 +1083,8 @@ class Shared(team_windows.TeamPages):
             self.tell_windows()
         if kind == "log":
             return print(e["text"], file=sys.stderr)
+        if kind == "shortcut" and self.recorded(e):
+            return
         self.app.handle(e)
 
     def client_gone(self, client, error):

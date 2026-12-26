@@ -529,22 +529,30 @@ const syskey = (title, act) => h("button.syskey", { onclick: act }, T(title));
 function recorder(key, clearable) {
   const v = S.values[key], waits = own.record === key, wrong = own.wrong && own.wrong.key === key ? own.wrong : v ? clash(v, key) : null;
   return h("span.recorder", h("span.val.six_", h("span.keycap.rec", { "data-key": "record-" + key }, waits ? T("Press keys") : v ? shown(v) : T("None")),
-    syskey(waits ? "Cancel" : "Change", () => { own.record = waits ? null : key; own.wrong = null; again(); }), clearable && v && !waits ? syskey("Remove", () => { own.wrong = null; set(key, ""); }) : null), wrong ? h("small.warn", wrong.text) : null);
+    syskey(waits ? "Cancel" : "Change", () => { own.record = waits ? null : key; own.wrong = null; post("recording", { on: !waits }); again(); }), clearable && v && !waits ? syskey("Remove", () => { own.wrong = null; set(key, ""); }) : null), wrong ? h("small.warn", wrong.text) : null);
 }
 document.addEventListener("keydown", (e) => {
   if (!own.record) { if (e.key === "Escape" && PAGE !== "setup") post("close"); return; }
   e.preventDefault();
   if (["Control", "Alt", "Shift", "Meta", "Super", "OS", "AltGraph", "Dead", "Process"].includes(e.key)) return;
-  const key = own.record, c = e.code || WITHOUT[e.key], name = NAMES[c] || (/^Key[A-Z]$|^Digit\d$/.test(c) ? c.slice(-1).toLowerCase() : e.key.toLowerCase());
+  const c = e.code || WITHOUT[e.key], name = NAMES[c] || (/^Key[A-Z]$|^Digit\d$/.test(c) ? c.slice(-1).toLowerCase() : e.key.toLowerCase());
   const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", (e.metaKey || e.getModifierState("Super")) && "super"].filter(Boolean);
+  recorded(name !== "escape" || mods.length ? [...mods, name].join("+") : "");
+});
+// Also from the app: the desktop gives the keys that are a shortcut already to it, not to this page.
+function recorded(combo) {
+  const key = own.record;
+  if (!key) return;
   own.record = null;
-  if (name !== "escape" || mods.length) {
-    const combo = [...mods, name].join("+"), wrong = clash(combo, key);
+  post("recording", { on: false });
+  if (combo) {
+    const wrong = clash(combo, key);
     own.wrong = wrong && { ...wrong, key };
-    if (!wrong) set(key, combo);
+    if (!wrong && combo !== S.values[key]) set(key, combo); // the same again changes nothing
   }
   again();
-});
+}
+window.recorded = recorded;
 
 function shortcuts() {
   return [card(line("Push to talk (hold)", null, recorder("talk")), line("Open the Colleo bar", null, recorder("open", true)),

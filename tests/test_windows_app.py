@@ -821,7 +821,50 @@ const press = (key, code) => { own.record = "open"; delete set_.open;
 console.log(JSON.stringify([press(" ", "Space"), press(" ", ""), press("Enter", ""), press("ArrowUp", ""), press("k", ""), press("K", "KeyK"), press("F5", "")]));
 """
     names = ["space", "space", "return", "up", "k", "k", "f5"]
+    part = "const window = {};" + part
     assert node(script % part) == [f"ctrl+alt+{n}" for n in names]
+    # Keys that are a shortcut already come from the app: the same again ends it, another's are refused.
+    told = """
+const sent = []; post = (a, m) => sent.push([a, m.on]);
+S.values = { open: "ctrl+alt+space", talk: "ctrl+space" };
+const from = (combo) => { own.record = "open"; own.wrong = null; delete set_.open; window.recorded(combo); return [own.record, set_.open ?? null, !!own.wrong]; };
+console.log(JSON.stringify([from("ctrl+alt+space"), from("ctrl+space"), from("ctrl+alt+k"), sent]));"""
+    script = (
+        script[: script.index("const press")]
+        .replace("post = () => {}", "post_ = 0")
+        .replace("const T", "let post; const T")
+    )
+    assert node(script % part + told) == [
+        [None, None, False], [None, None, True], [None, "ctrl+alt+k", False], [["recording", False]] * 3
+    ]  # fmt: skip
+
+
+def test_a_shortcut_pressed_while_new_keys_are_recorded_goes_there_and_opens_nothing(ui):
+    did = []
+    ui.client, ui.app.handle = SimpleNamespace(send=lambda _op: None), lambda e: did.append((e["id"], e["down"]))
+    press = lambda id_, down=True: ui.from_client(ui.client, {"event": "shortcut", "id": id_, "down": down})  # noqa: E731
+    ui.open_window("settings")
+    w = ui.windows["settings"]
+    w.page.loaded()
+    told = lambda: [m["args"] for m in ui.shell.of("call") if m["id"] == w.id and m["fn"] == "recorded"]  # noqa: E731
+    w.active = True
+    ui.ui_recording(w, on=True)
+    press("colleo-open")
+    ui.ui_recording(w, on=False)  # the page has them; the keys come up only now
+    press("colleo-open", False)
+    assert [list(a) for a in told()] == [[ui.settings["open"]]] and not did
+    press("colleo-open")
+    press("colleo-open", False)
+    assert did == [("colleo-open", True), ("colleo-open", False)]
+    # The stop keys always stop, and in another window the shortcuts are what they are.
+    ui.ui_recording(w, on=True)
+    press("colleo-alt-stop")
+    w.active = False
+    press("colleo-talk")
+    assert did[2:] == [("colleo-alt-stop", True), ("colleo-talk", True)] and len(told()) == 2
+    w.closed()
+    press("colleo-call")
+    assert did[-1] == ("colleo-call", True)
 
 
 def test_a_picture_can_show_colleo_when_it_was_started_for_one(ui):
