@@ -168,6 +168,18 @@ pub fn entries(acl: &[u8]) -> Option<Vec<(u8, u8, &[u8])>> {
     Some(out)
 }
 
+/// Whether the list gives this one that much there itself, by its own number.
+/// OWNER RIGHTS does not count: what Python makes with mode 0700 gives the user
+/// nothing else, and a restricted token gets nothing from it.
+pub fn gives(list: &[u8], who: &[u8], mask: u32) -> bool {
+    entries(list).is_some_and(|all| {
+        all.iter().any(|(kind, flags, e)| {
+            let has = e.get(4..8).map_or(0, |m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]));
+            *kind == 0 && flags & ONLY_INSIDE == 0 && e.get(8..) == Some(who) && has & mask == mask
+        })
+    })
+}
+
 /// `old` with exactly `ours` for the number `key`, in the order Windows wants:
 /// what is denied first. Built here entry by entry: SetEntriesInAcl puts a
 /// second entry for the same number in the place of the first, so a folder
@@ -370,6 +382,31 @@ mod tests {
         assert_eq!(entries(&new).unwrap().len(), 3);
         assert_eq!(relisted(&new, &KEY, &[own, within]).unwrap(), new, "it does not grow");
         assert_eq!(u16::from_le_bytes([new[2], new[3]]) as usize, new.len());
+    }
+
+    /// In a folder made with Python's mode 0700 a locked PowerShell did not find
+    /// its own folder, and worked in that of Windows instead.
+    #[test]
+    fn a_folder_of_its_owner_alone_does_not_name_the_user() {
+        const OWNER_RIGHTS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0];
+        let mut only = acl(&[(0, 0x3, 0x1F01FF, USER)]);
+        assert!(gives(&only, &USER, 0x1F01FF) && gives(&only, &USER, 0x1200A9));
+        only.splice(16.., OWNER_RIGHTS);
+        let size = only.len() as u16;
+        only[2..4].copy_from_slice(&size.to_le_bytes());
+        only[10..12].copy_from_slice(&(size - 8).to_le_bytes());
+        assert!(!gives(&only, &USER, 0x1200A9));
+        let all = Entry {
+            deny: false,
+            flags: INHERIT,
+            mask: 0x1F01FF,
+        };
+        let new = relisted(&only, &USER, &[all]).unwrap();
+        assert!(gives(&new, &USER, 0x1F01FF) && entries(&new).unwrap().len() == 2);
+        // Only for what is inside, too little, or a "no": not given here.
+        for (kind, flags, mask) in [(0, 0xB, 0x1F01FF), (0, 0, 0x1200A9), (1, 0, 0x1F01FF)] {
+            assert!(!gives(&acl(&[(kind, flags, mask, USER)]), &USER, 0x1F01FF));
+        }
     }
 
     #[test]

@@ -78,7 +78,7 @@ and to start a program. If one of these works, no colleague starts and the app
 says which. `brain\python\python.exe -I -m colleo.team.lock_windows` in the
 install folder prints the whole report: every step (`ok` or `OPEN`) with
 Windows' own error number, and the access list and label of every folder it was
-about. The copies colleagues work in are in `%LOCALAPPDATA%\ColleoWork`.
+about, and whether a colleague's PowerShell starts in its own folder. The copies colleagues work in are in `%LOCALAPPDATA%\ColleoWork`.
 
 What the lock writes on the user's folders: in `.claude`, `.codex` and `.gemini`
 only what the tools write down for themselves (`projects`, `sessions`, logs …)

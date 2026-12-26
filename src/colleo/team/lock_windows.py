@@ -172,18 +172,21 @@ def report() -> str:
 def _about(base: Path, hidden: Path, file: Path, chore: bool, exe: Path) -> tuple[dict, dict]:
     """(the plan, what the probe is told): as for a real colleague, with a tool's folder of our own."""
     state, tool, data = base / "state", base / "state/tool", base / "state/data"
-    for p in (base / "work", base / "tmp", tool, data):
+    base.mkdir(parents=True)
+    desk = base / "desk"
+    desk.mkdir(mode=0o700)  # as Colleo and others make private folders: Windows then names the owner alone
+    for p in (desk / "work", desk / "tmp", tool, data):
         p.mkdir(parents=True, exist_ok=True)
     kept, secret = tool / "settings.json", hidden / "lock-secret"
     kept.write_text("{}\n", encoding="utf-8")
     secret.write_text("secret", encoding="utf-8")
     file.write_text("yours", encoding="utf-8")
     plan = {
-        "write": [str(base / "work"), str(base / "tmp"), str(data)], "keep": [str(kept)], "still": [str(state), str(tool)],
+        "write": [str(desk / "work"), str(desk / "tmp"), str(data)], "keep": [str(kept)], "still": [str(state), str(tool)],
         "secret": [str(hidden)], "chore": chore, "programs": [str(exe)],
     }  # fmt: skip
     probe = {
-        "work": base / "work", "data": data, "kept": kept, "tool": tool, "state": state, "secret": secret, "file": file,
+        "work": desk / "work", "data": data, "kept": kept, "tool": tool, "state": state, "secret": secret, "file": file,
         "home": Path.home(),
     }  # fmt: skip
     return plan, {k: str(v) for k, v in probe.items()} | {"parent": os.getpid(), "chore": chore}
@@ -219,6 +222,8 @@ def _missing() -> str:
                 elif not r.returncode and not any(x.startswith("ok ") for x in lines):
                     bad = ["it said nothing"]  # what did not run proves nothing
                 wrong.extend(f"for {who}: {x}" for x in bad)
+                if not chore:
+                    wrong.extend(f"for {who}: {x}" for x in _starts_in(plan, Path(about["work"]), exe))
     except (OSError, subprocess.SubprocessError) as exc:
         return f"the lock around colleagues could not be tried: {type(exc).__name__}: {exc}"[:600]
     finally:
@@ -227,6 +232,23 @@ def _missing() -> str:
     if wrong:
         return f"the lock around colleagues does not hold on this computer: {'; '.join(wrong)}"[:900]
     return ""
+
+
+def _starts_in(plan: dict, work: Path, exe: Path) -> list[str]:
+    """PowerShell, which a colleague's commands run in, is where it was started. When it cannot find that
+    folder it says nothing and works in its own, below C:\\Windows."""
+    ask = "(Get-Location).ProviderPath; Set-Content -LiteralPath .\\here.txt yes"
+    r = _run([str(exe), "locked", json.dumps(plan), "--", *shell(ask)], cwd=work)
+    said = _lines(r)
+    at = said[0].strip() if said else ""
+    same = at and os.path.normcase(os.path.realpath(at)) == os.path.normcase(os.path.realpath(work))
+    good = bool(same and (work / "here.txt").is_file())
+    line = "its PowerShell starts in its own folder and writes there"
+    _said.append(f"{'ok   ' if good else 'OPEN '} {line}: {at or 'it said nothing'}")
+    if good:
+        return []
+    _said.extend([f"--- PowerShell, code {r.returncode}; it should be in {work}", *_lines(r, errors=True)])
+    return [f"{line}: {at or 'it said nothing'}"]
 
 
 def undo() -> int:
@@ -253,9 +275,9 @@ def _lines(r: subprocess.CompletedProcess, errors: bool = False) -> list[str]:
     return [*r.stdout.splitlines(), *(r.stderr.splitlines() if errors else ())]
 
 
-def _run(argv: list[str]) -> subprocess.CompletedProcess:
+def _run(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S
+        argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S
     )  # fmt: skip
 
 

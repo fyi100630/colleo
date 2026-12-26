@@ -106,10 +106,16 @@ def client(tmp_path, monkeypatch):
 
 
 def test_nobody_starts_when_the_lock_does_not_hold(client, tmp_path, monkeypatch):
-    tried = []
+    tried, places, where = [], [], ""
 
     def run(argv, **_):
         asked = json.loads(argv[2])
+        if argv[5].endswith("powershell.exe") or "powershell" in argv[4]:
+            cwd = Path(_["cwd"])
+            assert str(cwd) in asked["write"]
+            places.append(cwd)
+            (cwd / "here.txt").touch()
+            return subprocess.CompletedProcess(argv, 0, f"{where or cwd}\n", "")
         assert asked["secret"] == [str(tmp_path / ".colleo")] and argv[3] == "--"
         if argv[5] == "lock-state":
             return subprocess.CompletedProcess(argv, 0, "work\n  O:SYD:(A;;FA;;;SY)\n", "")
@@ -134,6 +140,14 @@ def test_nobody_starts_when_the_lock_does_not_hold(client, tmp_path, monkeypatch
     # For whoever looks for the reason: which try, and what the folders say.
     said = lock_windows.report()
     assert "--- a colleague, code 0" in said and "--- a chore, code 1" in said and "O:SYD:" in said
+    assert "ok    its PowerShell starts in its own folder" in said and len(places) == 1
+    # In a folder it cannot find it says nothing, and works in its own.
+    where = r"C:\Windows\System32\WindowsPowerShell\v1.0"
+    lock_windows._missing.cache_clear()
+    assert (
+        f"for a colleague: its PowerShell starts in its own folder and writes there: {where}" in lock_windows.missing()
+    )
+    assert "OPEN  its PowerShell" in lock_windows.report()
     # A probe that says nothing has proved nothing.
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, "", ""))
     lock_windows._missing.cache_clear()

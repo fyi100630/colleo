@@ -73,7 +73,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::locked::{Entry, INHERIT, Plan, command_line, level, may_start, relisted};
+use crate::locked::{Entry, INHERIT, Plan, command_line, gives, level, may_start, relisted};
 
 /// The number for which the plan's folders say the second yes. Nobody has this
 /// account: it only means something in a token this program restricted.
@@ -90,6 +90,7 @@ const MEDIUM_LEVEL: u32 = 0x2000;
 /// inside a folder without a right on the thing itself.
 const MODIFY: u32 = 0x0013_01BF;
 const READ_RUN: u32 = 0x0012_00A9;
+const ALL: u32 = 0x001F_01FF;
 
 type Out<T> = Result<T, String>;
 
@@ -194,6 +195,47 @@ fn allow(path: &str, ours: &[Entry], key: PSID) -> Out<()> {
         let done = SetNamedSecurityInfoW(&name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, acl, None);
         fine(&format!("write the access list of {path}"), done)
     }
+}
+
+/// Gives the user by name what they have as the owner. Nobody else gets
+/// anything, and where they are named already nothing changes.
+fn name_user(path: &str, mask: u32) -> Out<()> {
+    if !Path::new(path).exists() {
+        return Ok(());
+    }
+    let user = told(own_token()?.0, TokenUser)?;
+    // SAFETY: Windows filled the struct in; the buffer outlives every use of the number.
+    let sid = unsafe { (*(user.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let (mut old, mut whole) = (null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
+    // SAFETY: as in `allow`.
+    let named = unsafe {
+        let what = DACL_SECURITY_INFORMATION;
+        let name = HSTRING::from(path);
+        let got = GetNamedSecurityInfoW(
+            &name,
+            SE_FILE_OBJECT,
+            what,
+            None,
+            None,
+            Some(&mut old),
+            None,
+            &mut whole,
+        );
+        fine(&format!("read the access list of {path}"), got)?;
+        let number = std::slice::from_raw_parts(sid.0 as *const u8, GetLengthSid(sid) as usize);
+        let named = gives(bytes(old), number, mask);
+        LocalFree(Some(HLOCAL(whole.0)));
+        named
+    };
+    if named {
+        return Ok(());
+    }
+    let how = if mask == ALL && Path::new(path).is_dir() {
+        INHERIT
+    } else {
+        HERE
+    };
+    allow(path, &[yes(how, mask)], sid)
 }
 
 /// The level a file or folder really has now.
@@ -312,6 +354,18 @@ fn yes(flags: u8, mask: u32) -> Entry {
 /// is kept, and the folder it lies in, is at the medium level, where the
 /// user's own programs are.
 fn prepare(plan: &Plan, key: PSID) -> Out<()> {
+    // Before the levels: a folder of Python's mode 0700 names the owner alone,
+    // and to a restricted token that is nobody.
+    for path in &plan.write {
+        name_user(path, ALL)?;
+        // PowerShell looks its folder up in the one above, or it starts in its own.
+        if let Some(up) = Path::new(path).parent() {
+            name_user(&up.to_string_lossy(), READ_RUN)?;
+        }
+    }
+    for path in &plan.read {
+        name_user(path, READ_RUN)?;
+    }
     for path in &plan.secret {
         if Path::new(path).exists() {
             let inside = if Path::new(path).is_dir() { "OICI" } else { "" };
